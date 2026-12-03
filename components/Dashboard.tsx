@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Dumbbell, Calculator, Megaphone, X,
-  CheckSquare, Plus, Brain, Save, Check, ChevronRight, Bell, BellOff, GraduationCap, UserCheck, Armchair
+  Megaphone, X, Save, Check, ChevronRight, Bell, BellOff, GraduationCap, UserCheck, Armchair
 } from 'lucide-react';
 import { ScheduleEvent, EventColorMap, PeriodDefinition, Announcement } from '../types';
 import { getLocalISOString } from '../constants';
@@ -28,7 +27,7 @@ const EASE = [0.16, 1, 0.3, 1] as const;
 
 /** Subtitle on a portal card: keeps its height from the start and fades the text in, so the card never jumps. */
 const PortalSub: React.FC<{ ready: boolean; text: string; accent?: boolean }> = ({ ready, text, accent }) => (
-  <span className="block h-[1.05rem] overflow-hidden text-[0.7rem] leading-[1.05rem] truncate" style={{ color: accent ? 'var(--accent-text)' : 'var(--text-muted)' }}>
+  <span className="block h-[1.05rem] overflow-hidden text-right text-[0.78rem] font-semibold leading-[1.05rem] truncate" style={{ color: accent ? 'var(--accent-text)' : 'var(--text-muted)' }}>
     <AnimatePresence initial={false} mode="wait">
       <motion.span
         key={ready ? text : 'checking'}
@@ -45,7 +44,7 @@ const PortalSub: React.FC<{ ready: boolean; text: string; accent?: boolean }> = 
   </span>
 );
 
-export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEventClick, onAddEventClick, onSmartImportClick, periods, announcement, username, onSync }) => {
+export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEventClick, periods, announcement, username, onSync }) => {
   const [syncStatus, setSyncStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [greeting, setGreeting] = useState('Good Morning');
   const [remindersOn, setRemindersOn] = useState(() => remindersEnabled());
@@ -178,6 +177,25 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
     return startVal > currentTimeVal;
   });
 
+  // the next class that starts after now, looking up to a week ahead (used when today has nothing left)
+  const nextOverall = (() => {
+    const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const nowHHMM = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    for (let d = 0; d < 8; d++) {
+      const day = new Date(now); day.setDate(day.getDate() + d);
+      const iso = getLocalISOString(day), name = names[day.getDay()];
+      const list = events
+        .filter(e => e.startTime && (e.isRecurring ? e.dayOfWeek === name : e.date === iso))
+        .filter(e => d > 0 || e.startTime > nowHHMM)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      if (list[0]) {
+        const when = d === 0 ? '' : d === 1 ? 'Tomorrow' : day.toLocaleDateString('en-US', { weekday: 'long' });
+        return { event: list[0], when };
+      }
+    }
+    return null;
+  })();
+
   const mainCardEvent = currentEvent || nextEvent;
   const isHappeningNow = !!currentEvent;
 
@@ -227,10 +245,31 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
   const renderHero = () => {
     const event = mainCardEvent;
     if (!event) {
+      const nx = nextOverall;
+      const title = todayEvents.length ? "You're done for today" : 'No classes today';
       return (
-        <motion.div variants={fadeUp} className="rounded-[22px] px-4 py-4" style={cardStyle}>
-          <div className={sectionTitle} style={{ color: 'var(--text-muted)' }}>Today</div>
-          <div className="mt-1 text-[1.05rem] font-extrabold" style={{ color: 'var(--text-primary)' }}>You're free for the rest of the day</div>
+        <motion.div
+          variants={fadeUp}
+          whileTap={nx ? { scale: 0.985 } : undefined}
+          onClick={nx ? () => onEventClick(nx.event) : undefined}
+          className={`rounded-[22px] px-4 py-4 ${nx ? 'cursor-pointer' : ''}`}
+          style={cardStyle}
+        >
+          <div className="text-[1.15rem] font-extrabold" style={{ color: 'var(--text-primary)', letterSpacing: '-0.01em' }}>{title}</div>
+          {nx ? (
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className={sectionTitle} style={{ color: 'var(--text-muted)' }}>Next class</div>
+                <div className="mt-0.5 truncate text-[0.92rem] font-bold" style={{ color: 'var(--text-primary)' }}>{nx.event.title}</div>
+                <div className="text-[0.78rem] font-semibold" style={{ color: 'var(--accent-text)' }}>
+                  {[nx.when, to12h(nx.event.startTime)].filter(Boolean).join(' · ')}
+                </div>
+              </div>
+              <ChevronRight size={18} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+            </div>
+          ) : (
+            <div className="mt-0.5 text-[0.85rem]" style={{ color: 'var(--text-muted)' }}>Nothing coming up this week.</div>
+          )}
         </motion.div>
       );
     }
@@ -286,18 +325,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
       </motion.div>
     );
   };
-
-  const Shortcut = ({ onClick, icon, label, tint }: { onClick: () => void; icon: React.ReactNode; label: string; tint?: string }) => (
-    <motion.button
-      whileTap={{ scale: 0.95 }}
-      onClick={onClick}
-      className="flex flex-col items-center justify-center gap-1.5 bg-transparent border-0 p-0 h-[60px]"
-      style={{ color: tint || 'var(--text-primary)' }}
-    >
-      {icon}
-      <span className="text-[0.68rem] font-semibold whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>{label}</span>
-    </motion.button>
-  );
 
   const headerBtn = 'flex items-center justify-center w-10 h-10 rounded-[14px]';
 
@@ -378,7 +405,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
         <div className="flex flex-col gap-3">
           {renderHero()}
 
-          {/* Today's classes */}
+          {/* Today's classes (hidden on a free day: the card above already says so) */}
+          {todayEvents.length > 0 && (
           <motion.div variants={fadeUp}>
             <div className="flex items-center justify-between mb-1.5 px-1">
               <h3 className={sectionTitle} style={{ color: 'var(--text-muted)' }}>Today</h3>
@@ -387,9 +415,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
               </button>
             </div>
             <div className="rounded-[18px] px-3.5" style={cardStyle}>
-              {todayEvents.length === 0 && (
-                <div className="py-4 text-center text-[0.82rem]" style={{ color: 'var(--text-muted)' }}>No classes today.</div>
-              )}
               {todayEvents.map((e, i) => {
                 const st = eventStatus(e);
                 return (
@@ -418,39 +443,35 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
               })}
             </div>
           </motion.div>
+          )}
 
-          {/* Shortcuts */}
-          <motion.div variants={fadeUp} className="grid grid-cols-5 rounded-[18px] px-1" style={cardStyle}>
-            <Shortcut onClick={() => onNavigate('gym')} icon={<Dumbbell size={20} />} label="Gym" tint="var(--tile-1)" />
-            <Shortcut onClick={() => onNavigate('grades')} icon={<Calculator size={20} />} label="Grades" tint="var(--tile-2)" />
-            <Shortcut onClick={() => onNavigate('todo')} icon={<CheckSquare size={20} />} label="To-Do" tint="var(--tile-3)" />
-            <Shortcut onClick={onAddEventClick} icon={<Plus size={20} />} label="Add" />
-            <Shortcut onClick={onSmartImportClick} icon={<Brain size={20} />} label="Import" />
-          </motion.div>
-
-          {/* Uni portal */}
-          <motion.div variants={fadeUp} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <button onClick={() => onNavigate('portal_grades')} className="flex items-center gap-2.5 rounded-[18px] px-3 py-2.5 text-left" style={cardStyle}>
-              <GraduationCap size={20} className="shrink-0" style={{ color: 'var(--accent)' }} />
-              <span className="min-w-0">
-                <span className="block text-[0.86rem] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>Portal grades</span>
-                <PortalSub ready={!!portal} text={!portal ? '' : !portal.connected ? 'Not connected' : portal.newGrades ? `${portal.newGrades} new` : 'No new grades'} accent={!!portal?.newGrades} />
-              </span>
-            </button>
-            <button onClick={() => onNavigate('attendance')} className="flex items-center gap-2.5 rounded-[18px] px-3 py-2.5 text-left" style={cardStyle}>
-              <UserCheck size={20} className="shrink-0" style={{ color: 'var(--accent)' }} />
-              <span className="min-w-0">
-                <span className="block text-[0.86rem] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>Attendance</span>
-                <PortalSub ready={!!portal} text={!portal ? '' : !portal.connected ? 'Not connected' : portal.absences ? `${portal.absences} absence${portal.absences === 1 ? '' : 's'}` : 'No absences'} />
-              </span>
-            </button>
-            <button onClick={() => onNavigate('exam_seats')} className="flex items-center gap-2.5 rounded-[18px] px-3 py-2.5 text-left" style={cardStyle}>
-              <Armchair size={20} className="shrink-0" style={{ color: 'var(--accent)' }} />
-              <span className="min-w-0">
-                <span className="block text-[0.86rem] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>Exam seats</span>
-                <PortalSub ready={!!portal} text={!portal ? '' : !portal.connected ? 'Not connected' : portal.examSeats ? `${portal.examSeats} scheduled` : 'View seats'} />
-              </span>
-            </button>
+          {/* Uni portal: one grouped list */}
+          <motion.div variants={fadeUp}>
+            <h3 className={`${sectionTitle} mb-1.5 px-1`} style={{ color: 'var(--text-muted)' }}>Uni portal</h3>
+            <div className="overflow-hidden rounded-[18px]" style={cardStyle}>
+              {([
+                { view: 'portal_grades', label: 'Grades', Icon: GraduationCap, accent: !!portal?.newGrades,
+                  text: !portal ? '' : !portal.connected ? 'Not connected' : portal.newGrades ? `${portal.newGrades} new` : 'Up to date' },
+                { view: 'attendance', label: 'Attendance', Icon: UserCheck, accent: false,
+                  text: !portal ? '' : !portal.connected ? 'Not connected' : portal.absences ? `${portal.absences} absence${portal.absences === 1 ? '' : 's'}` : 'No absences' },
+                { view: 'exam_seats', label: 'Exam seats', Icon: Armchair, accent: false,
+                  text: !portal ? '' : !portal.connected ? 'Not connected' : portal.examSeats ? `${portal.examSeats} scheduled` : 'None yet' },
+              ] as const).map((r, i) => (
+                <button
+                  key={r.view}
+                  onClick={() => onNavigate(r.view)}
+                  className="flex w-full items-center gap-3 border-0 bg-transparent px-3.5 py-3 text-left transition-colors active:bg-[var(--surface-2)]"
+                  style={{ borderTop: i ? '1px solid var(--line)' : 'none' }}
+                >
+                  <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px]" style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent)' }}>
+                    <r.Icon size={17} />
+                  </span>
+                  <span className="min-w-0 flex-1 text-[0.95rem] font-semibold" style={{ color: 'var(--text-primary)' }}>{r.label}</span>
+                  <span className="min-w-[4.5rem] max-w-[45%]"><PortalSub ready={!!portal} text={r.text} accent={r.accent} /></span>
+                  <ChevronRight size={16} className="shrink-0" style={{ color: 'var(--text-muted)', opacity: 0.6 }} />
+                </button>
+              ))}
+            </div>
           </motion.div>
 
           {/* Upcoming tests (only shown when there are any) */}

@@ -1,11 +1,19 @@
-
-import { eventFill } from '../utils/colors';
-import React, { useState, useEffect, useRef } from 'react';
-import { ChevronLeft, ChevronRight, MapPin, Plus, Brain, ChevronDown, X, RotateCcw, Trash2, Download, MoreHorizontal } from 'lucide-react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { ChevronLeft, ChevronRight, MapPin, Plus, Brain, ChevronDown, Trash2, Download, MoreHorizontal } from 'lucide-react';
 import { ScheduleEvent, EventColorMap, ScheduleProfile, PeriodDefinition } from '../types';
 import { getLocalISOString } from '../constants';
 import { theme, styles } from '../theme';
 import SyncCalendarModal from './SyncCalendarModal';
+
+/**
+ * Schedule: a vertical day timeline (Apple Calendar style).
+ * - A week strip on top. Tap a day, or just swipe the timeline left and right.
+ * - Swiping is a native scroll-snap row, so it has the real iOS momentum and rubber band.
+ * - Pinch (or double-tap) to zoom the hours. The time under your fingers stays put.
+ * - A live line shows the current time on today.
+ * Days are laid out in a 3 week window that quietly re-centres, so you can keep swiping forever.
+ */
 
 interface ScheduleProps {
   events: ScheduleEvent[];
@@ -17,535 +25,568 @@ interface ScheduleProps {
   onSmartImportClick: () => void;
   onClearScheduleClick: () => void;
   onEventClick: (event: ScheduleEvent) => void;
+  /** Kept so existing callers still compile (drag to move was mouse-only and is gone). */
   onUpdateEvent?: (event: Partial<ScheduleEvent>) => void;
   periods: PeriodDefinition[];
 }
 
-const Schedule: React.FC<ScheduleProps> = ({ 
-  events, 
-  profiles, 
-  activeProfileId, 
-  eventColors,
-  onProfileChange, 
-  onAddEventClick,
-  onSmartImportClick,
-  onClearScheduleClick,
-  onEventClick,
-  onUpdateEvent,
-  periods
+const WINDOW_DAYS = 21;          // three academic weeks, always starting on a Saturday
+const MIDDLE_START = 7;          // index of the first day of the middle week
+const GUTTER = 46;               // width of the hour labels
+const TOP_PAD = 14;
+const MIN_H = 40, MAX_H = 150, DEFAULT_H = 64;
+const H_KEY = 'sched_hour_h';
+
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+const addDays = (d: Date, n: number) => { const r = new Date(d); r.setDate(r.getDate() + n); return r; };
+const startOfDay = (d: Date) => { const r = new Date(d); r.setHours(0, 0, 0, 0); return r; };
+/** The Saturday that starts the academic week containing d. */
+const weekStartSat = (d: Date) => { const r = startOfDay(d); r.setDate(r.getDate() - ((r.getDay() + 1) % 7)); return r; };
+const dayDiff = (a: Date, b: Date) => Math.round((startOfDay(a).getTime() - startOfDay(b).getTime()) / 86400000);
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+
+const toVal = (t?: string) => {
+  if (!t || !t.includes(':')) return NaN;
+  const [h, m] = t.split(':').map(Number);
+  return h + m / 60;
+};
+const range12 = (start: string, mins: number) => {
+  const s = toVal(start); if (Number.isNaN(s)) return '';
+  const e = s + (mins || 0) / 60;
+  const f = (v: number) => { const h = Math.floor(v) % 24, m = Math.round((v - Math.floor(v)) * 60); return { t: `${h % 12 || 12}:${String(m).padStart(2, '0')}`, ap: h >= 12 ? 'PM' : 'AM' }; };
+  const a = f(s), b = f(e);
+  return a.ap === b.ap ? `${a.t} – ${b.t} ${b.ap}` : `${a.t} ${a.ap} – ${b.t} ${b.ap}`;
+};
+const hourLabel = (h: number) => `${h % 12 || 12} ${h % 24 >= 12 ? 'PM' : 'AM'}`;
+const fmtShort = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+interface Placed { ev: ScheduleEvent; s: number; e: number; col: number; cols: number }
+
+/** Put overlapping events side by side, like Apple Calendar. */
+const layoutDay = (list: ScheduleEvent[]): Placed[] => {
+  const items = list
+    .map(ev => { const s = toVal(ev.startTime); return { ev, s, e: s + Math.max(ev.durationMinutes || 50, 20) / 60 }; })
+    .filter(i => !Number.isNaN(i.s))
+    .sort((a, b) => a.s - b.s || b.e - a.e);
+  const out: Placed[] = [];
+  let cluster: { ev: ScheduleEvent; s: number; e: number; col: number }[] = [];
+  let clusterEnd = -1;
+  const flush = () => {
+    if (!cluster.length) return;
+    const ends: number[] = [];
+    cluster.forEach(it => {
+      let c = ends.findIndex(end => end <= it.s + 1e-6);
+      if (c < 0) { c = ends.length; ends.push(it.e); } else ends[c] = it.e;
+      it.col = c;
+    });
+    cluster.forEach(it => out.push({ ...it, cols: ends.length }));
+    cluster = [];
+  };
+  items.forEach(it => {
+    if (cluster.length && it.s >= clusterEnd - 1e-6) { flush(); clusterEnd = -1; }
+    cluster.push({ ...it, col: 0 });
+    clusterEnd = Math.max(clusterEnd, it.e);
+  });
+  flush();
+  return out;
+};
+
+const Schedule: React.FC<ScheduleProps> = ({
+  events, profiles, activeProfileId, eventColors, onProfileChange,
+  onAddEventClick, onSmartImportClick, onClearScheduleClick, onEventClick, periods,
 }) => {
-  const [expandedSlot, setExpandedSlot] = useState<ScheduleEvent[] | null>(null);
-  const [draggedEventId, setDraggedEventId] = useState<string | null>(null);
-  const [draggedOverCell, setDraggedOverCell] = useState<{ day: string, periodIdx: number } | null>(null);
+  const reduced = !!useReducedMotion();
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const scheduleRef = useRef<HTMLDivElement>(null);
+  const [exporting, setExporting] = useState(false);
 
-  const handleExportImage = async () => {
-    if (!scheduleRef.current) return;
-    try {
-        const { toPng } = await import('html-to-image');
-        const dataUrl = await toPng(scheduleRef.current, { 
-            backgroundColor: '#0f172a',
-            pixelRatio: 2,
-            style: { overflow: 'visible' }
-        });
-        const link = document.createElement('a');
-        link.download = 'unimate-schedule.png';
-        link.href = dataUrl;
-        link.click();
-    } catch (err) {
-        console.error("Export to image failed:", err);
-    }
-  };
+  // ── which days are on screen ──
+  const [base, setBase] = useState<Date>(() => addDays(weekStartSat(new Date()), -7));
+  const [sel, setSel] = useState<number>(() => MIDDLE_START + dayDiff(new Date(), weekStartSat(new Date())));
+  const selRef = useRef(sel);
+  const baseRef = useRef(base);
+  baseRef.current = base;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const exportRef = useRef<HTMLDivElement>(null);
+  const idleTimer = useRef<number | undefined>(undefined);
+  const rafRef = useRef<number | undefined>(undefined);
+  const weekDir = useRef(1);
 
-  // Helper to get the Saturday of the current week (Start of academic week)
-  const getSaturdayOfWeek = (d: Date) => {
-    const date = new Date(d);
-    date.setHours(0, 0, 0, 0); // Normalize time to midnight for accurate comparison
-    const day = date.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
-    
-    // We want Sat (6) to be our "0 index" or start of week logic for the grid.
-    // If today is Sat (6), diff is 0.
-    // If today is Sun (0), diff is 1.
-    // If today is Fri (5), diff is 6.
-    
-    const diff = (day + 1) % 7;
-    date.setDate(date.getDate() - diff);
-    return date;
-  };
+  const selDate = addDays(base, sel);
+  const today = startOfDay(new Date());
+  const isTodaySel = dayDiff(selDate, today) === 0;
 
-  const [currentWeekStart, setCurrentWeekStart] = useState<Date>(() => {
-    return getSaturdayOfWeek(new Date());
+  // ── hours and zoom ──
+  const [hourH, setHourH] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem(H_KEY)); return v >= MIN_H && v <= MAX_H ? v : DEFAULT_H; } catch { return DEFAULT_H; }
   });
+  const hRef = useRef(hourH);
+  const anchor = useRef<{ hour: number; midY: number } | null>(null);
+  const zoomRaf = useRef<number | undefined>(undefined);
+  const persistH = (h: number) => { try { localStorage.setItem(H_KEY, String(Math.round(h))); } catch { /* storage can be blocked */ } };
+
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 30000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const profileEvents = useMemo(() => events.filter(e => e.scheduleId === activeProfileId), [events, activeProfileId]);
+
+  const eventsOn = (d: Date) => {
+    const iso = getLocalISOString(d), name = WEEKDAY_NAMES[d.getDay()];
+    return profileEvents.filter(e => (e.isRecurring ? e.dayOfWeek === name : e.date === iso));
+  };
+
+  // the visible hour range comes from the classes and the period times
+  const { lo, hi } = useMemo(() => {
+    const vals: number[] = [];
+    profileEvents.forEach(e => {
+      const s = toVal(e.startTime);
+      if (!Number.isNaN(s)) { vals.push(s); vals.push(s + (e.durationMinutes || 0) / 60); }
+    });
+    periods.filter(p => !p.isBreak).forEach(p => { const s = toVal(p.startTime), e = toVal(p.endTime); if (!Number.isNaN(s)) vals.push(s); if (!Number.isNaN(e)) vals.push(e); });
+    let a = vals.length ? Math.floor(Math.min(...vals)) : 8;
+    let b = vals.length ? Math.ceil(Math.max(...vals)) + 1 : 18;
+    a = clamp(a, 0, 22); b = clamp(b, a + 6, 24);
+    return { lo: a, hi: b };
+  }, [profileEvents, periods]);
+
+  const totalH = (hi - lo) * hourH + TOP_PAD * 2;
+  const yOf = (v: number) => TOP_PAD + (v - lo) * hourH;
+
+  // ── horizontal paging ──
+  const paneW = () => rowRef.current?.clientWidth || 0;
+
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (row) row.scrollLeft = selRef.current * row.clientWidth;
+  }, [base]);
 
   useEffect(() => {
-    // Scroll to current time slot on mount
-    if (scrollContainerRef.current) {
-      const now = new Date();
-      const currentHour = now.getHours();
-      const currentMinute = now.getMinutes();
-      const currentTimeVal = currentHour + currentMinute / 60;
+    const onResize = () => { const row = rowRef.current; if (row) row.scrollLeft = selRef.current * row.clientWidth; };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
-      // Find the period that encompasses the current time, or the closest one
-      let targetPeriodIndex = 0;
-      for (let i = 0; i < periods.length; i++) {
-        const p = periods[i];
-        const [startH, startM] = p.startTime.split(':').map(Number);
-        const [endH, endM] = p.endTime.split(':').map(Number);
-        const startVal = startH + startM / 60;
-        const endVal = endH + endM / 60;
+  useEffect(() => () => {
+    window.clearTimeout(idleTimer.current);
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (zoomRaf.current) cancelAnimationFrame(zoomRaf.current);
+  }, []);
 
-        if (currentTimeVal >= startVal && currentTimeVal <= endVal) {
-          targetPeriodIndex = i;
-          break;
-        } else if (currentTimeVal < startVal) {
-          targetPeriodIndex = i;
-          break;
-        }
-      }
-
-      // Find current day index
-      // days = ["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-      const dayOfWeek = now.getDay(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
-      const dayMap: Record<number, number> = { 6: 0, 0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6 };
-      const targetDayIndex = dayMap[dayOfWeek];
-
-      // Calculate scroll position
-      // Snap to a column edge: show the previous period first, then the current one.
-      const colW = (p: PeriodDefinition) => (p.isBreak ? 10 : 100);
-      let offset = 0;
-      let prevStart = 0;
-      for (let i = 0; i < targetPeriodIndex; i++) {
-        if (!periods[i].isBreak) prevStart = offset;
-        offset += colW(periods[i]);
-      }
-      const visible = scrollContainerRef.current.clientWidth - 50;
-      const fitsWithoutScroll = offset + 100 <= visible;
-      void targetDayIndex;
-      scrollContainerRef.current.scrollTo({ left: fitsWithoutScroll ? 0 : prevStart, top: 0, behavior: 'auto' });
-
-    }
-  }, [periods]);
-
-  const actualCurrentWeekStart = getSaturdayOfWeek(new Date());
-  const isCurrentWeek = currentWeekStart.getTime() === actualCurrentWeekStart.getTime();
-
-  const addDays = (date: Date, days: number) => {
-    const result = new Date(date);
-    result.setDate(result.getDate() + days);
-    return result;
-  };
-
-  const handleNavWeek = (direction: 'prev' | 'next') => {
-    setCurrentWeekStart(prev => addDays(prev, direction === 'next' ? 7 : -7));
-  };
-
-  const handleReturnToCurrentWeek = () => {
-    if (navigator.vibrate) navigator.vibrate(10);
-    setCurrentWeekStart(actualCurrentWeekStart);
-  };
-
-  const to12h = (time24: string) => {
-    if (!time24 || typeof time24 !== 'string' || !time24.includes(':')) return "";
-    try {
-        const [h, m] = time24.split(":").map(Number);
-        if (isNaN(h) || isNaN(m)) return "";
-        const period = h >= 12 ? "PM" : "AM";
-        const h12 = h % 12 || 12;
-        return `${h12}:${m.toString().padStart(2, "0")} ${period}`;
-    } catch (e) {
-        return "";
-    }
-  };
-
-  const formatDate = (date: Date) => {
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  };
-
-  const getEventPeriodIndex = (timeStr: string): number => {
-    if (!timeStr || typeof timeStr !== 'string' || !timeStr.includes(':')) return -1;
-    try {
-        const [h, m] = timeStr.split(':').map(Number);
-        if (isNaN(h) || isNaN(m)) return -1;
-        const val = h + m/60;
-        let closestIdx = -1;
-        let minDiff = 100;
-        periods.forEach((p, idx) => {
-          if (p.isBreak) return;
-          // Default to 0 if startVal is undefined (fallback)
-          const pVal = p.startVal || 0;
-          const diff = Math.abs(val - pVal);
-          if (diff < minDiff) { minDiff = diff; closestIdx = idx; }
-        });
-        return closestIdx;
-    } catch (e) {
-        return -1;
-    }
-  };
-
-  // event text is always white; the soft shadow keeps it readable on light colors like yellow or white
-  const getContrastColor = (_hex: string) => '#ffffff';
-
-  // --- DRAG AND DROP HANDLERS ---
-
-  const handleDragStart = (e: React.DragEvent, event: ScheduleEvent) => {
-    setDraggedEventId(event.id);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', event.id);
-    
-    // Set a drag image or just let it be
-  };
-
-  const handleDragEnd = () => {
-    setDraggedEventId(null);
-    setDraggedOverCell(null);
-  };
-
-  const handleDragOver = (e: React.DragEvent, day: string, periodIdx: number) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (draggedOverCell?.day !== day || draggedOverCell?.periodIdx !== periodIdx) {
-        setDraggedOverCell({ day, periodIdx });
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent, dayName: string, dateStr: string, periodIndex: number) => {
-    e.preventDefault();
-    setDraggedEventId(null);
-    setDraggedOverCell(null);
-    const eventId = e.dataTransfer.getData('text/plain');
-    
-    // Find valid period time
-    const targetPeriod = periods[periodIndex];
-    if (!targetPeriod || !onUpdateEvent) return;
-
-    // Call update
-    onUpdateEvent({
-      id: eventId,
-      dayOfWeek: dayName,
-      date: dateStr, // Update specific date too if it's a non-recurring event being moved
-      startTime: targetPeriod.startTime
+  const onRowScroll = () => {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = undefined;
+      const w = paneW();
+      if (!w || !rowRef.current) return;
+      const idx = clamp(Math.round(rowRef.current.scrollLeft / w), 0, WINDOW_DAYS - 1);
+      if (idx !== selRef.current) { weekDir.current = idx > selRef.current ? 1 : -1; selRef.current = idx; setSel(idx); }
     });
+    // when the scrolling stops near an edge, slide the window so there is always room to swipe on
+    window.clearTimeout(idleTimer.current);
+    idleTimer.current = window.setTimeout(() => {
+      const idx = selRef.current;
+      if (idx < MIDDLE_START || idx >= MIDDLE_START + 7) {
+        const shift = idx < MIDDLE_START ? -7 : 7;
+        selRef.current = idx - shift;
+        setSel(idx - shift);
+        setBase(addDays(baseRef.current, shift));
+      }
+    }, 140);
   };
 
-  // Helper to render a single event card
-  const renderEventCard = (ev: ScheduleEvent, isSmall: boolean = false) => {
-       const bg = eventFill(eventColors[ev.type] || '#64748b');
-       const txtColor = getContrastColor(bg);
-       const isDragging = draggedEventId === ev.id;
-       const small = isSmall ? '0.62rem' : '0.68rem';
-
-       return (
-       <div
-         key={ev.id}
-         draggable={true}
-         onDragStart={(e) => handleDragStart(e, ev)}
-         onDragEnd={handleDragEnd}
-         onClick={() => onEventClick(ev)}
-         title={`${ev.title} · ${ev.type}`}
-         style={{
-           backgroundColor: bg,
-           color: txtColor,
-           textShadow: '0 1px 2px rgba(0,0,0,0.5)',
-           height: '100%',
-           width: '100%',
-           boxSizing: 'border-box',
-           padding: isSmall ? '5px' : '6px 7px',
-           borderRadius: '10px',
-           display: 'flex',
-           flexDirection: 'column',
-           gap: '1px',
-           overflow: 'hidden',
-           opacity: isDragging ? 0.4 : 1,
-           cursor: 'pointer',
-         }}
-       >
-         <div style={{
-             fontWeight: 700,
-             fontSize: isSmall ? '0.66rem' : '0.72rem',
-             lineHeight: 1.18,
-             display: '-webkit-box',
-             WebkitLineClamp: 2,
-             WebkitBoxOrient: 'vertical',
-             overflow: 'hidden',
-             overflowWrap: 'break-word',
-         }}>
-            {ev.title}
-         </div>
-         {ev.code && (
-             <div style={{fontSize: small, fontWeight: 600, opacity: 0.8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
-                 {ev.code}
-             </div>
-         )}
-         {ev.location && (
-             <div style={{fontSize: small, fontWeight: 600, display: 'flex', alignItems: 'center', gap: '3px', marginTop: 'auto', minWidth: 0}}>
-                 <MapPin size={10} style={{flexShrink: 0}} />
-                 <span style={{whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>{ev.location}</span>
-             </div>
-         )}
-       </div>
-     );
+  const goToIndex = (idx: number, smooth = true) => {
+    const row = rowRef.current; const w = paneW();
+    if (!row || !w) return;
+    row.scrollTo({ left: idx * w, behavior: smooth && !reduced ? 'smooth' : 'auto' });
   };
 
-  const days = ["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
-  const weekEnd = addDays(currentWeekStart, 6);
+  const goToDate = (d: Date) => {
+    const idx = dayDiff(d, baseRef.current);
+    weekDir.current = idx >= selRef.current ? 1 : -1;
+    if (idx >= 0 && idx < WINDOW_DAYS) { goToIndex(idx); return; }
+    const nb = addDays(weekStartSat(d), -7);
+    const ni = MIDDLE_START + dayDiff(d, weekStartSat(d));
+    selRef.current = ni; setSel(ni); setBase(nb);
+  };
 
-  // Reduced size grid calculation: 54px header, 13px breaks
-  const DAY_COL = 50, PERIOD_COL = 112, BREAK_COL = 10;
-  const gridTemplateColumns = `${DAY_COL}px ${periods.map(p => p.isBreak ? `${BREAK_COL}px` : `${PERIOD_COL}px`).join(' ')}`;
+  // ── first view: scroll to "now" (or the first class of the day) ──
+  useLayoutEffect(() => {
+    const sc = scrollerRef.current; if (!sc) return;
+    const nowV = new Date().getHours() + new Date().getMinutes() / 60;
+    const first = layoutDay(eventsOn(selDate))[0]?.s;
+    const target = isTodaySel && nowV >= lo && nowV <= hi ? nowV : first ?? lo + 1;
+    sc.scrollTop = Math.max(0, yOf(target) - hourH * 0.9);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // keep the time under the fingers fixed while zooming
+  useLayoutEffect(() => {
+    const a = anchor.current, sc = scrollerRef.current;
+    if (a && sc) sc.scrollTop = a.hour * hourH + TOP_PAD - a.midY;
+  }, [hourH]);
+
+  const setZoom = (h: number, midY: number, hour: number) => {
+    const nh = clamp(h, MIN_H, MAX_H);
+    hRef.current = nh;
+    anchor.current = { hour, midY };
+    setHourH(nh);
+  };
+
+  const animateZoom = (target: number, midY: number) => {
+    const sc = scrollerRef.current; if (!sc) return;
+    if (zoomRaf.current) cancelAnimationFrame(zoomRaf.current);
+    const from = hRef.current;
+    const hour = (sc.scrollTop + midY - TOP_PAD) / from;
+    const t0 = performance.now(), dur = reduced ? 0 : 320;
+    const step = (t: number) => {
+      const k = dur ? Math.min(1, (t - t0) / dur) : 1;
+      const e = 1 - Math.pow(1 - k, 3);
+      setZoom(from + (target - from) * e, midY, hour);
+      if (k < 1) zoomRaf.current = requestAnimationFrame(step);
+      else { anchor.current = null; persistH(hRef.current); }
+    };
+    zoomRaf.current = requestAnimationFrame(step);
+  };
+
+  // pinch with two fingers, or Ctrl + scroll / trackpad pinch on a computer
+  useEffect(() => {
+    const sc = scrollerRef.current; if (!sc) return;
+    let pinch: { d: number; h: number; midY: number; hour: number } | null = null;
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      if (zoomRaf.current) cancelAnimationFrame(zoomRaf.current);
+      const r = sc.getBoundingClientRect();
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
+      pinch = { d: dist(e.touches), h: hRef.current, midY, hour: (sc.scrollTop + midY - TOP_PAD) / hRef.current };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault();
+      setZoom(pinch.h * (dist(e.touches) / pinch.d), pinch.midY, pinch.hour);
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2 && pinch) { pinch = null; anchor.current = null; persistH(hRef.current); }
+    };
+    let wheelTimer: number | undefined;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const r = sc.getBoundingClientRect();
+      const midY = e.clientY - r.top;
+      setZoom(hRef.current * Math.exp(-e.deltaY * 0.01), midY, (sc.scrollTop + midY - TOP_PAD) / hRef.current);
+      window.clearTimeout(wheelTimer);
+      wheelTimer = window.setTimeout(() => { anchor.current = null; persistH(hRef.current); }, 160);
+    };
+    sc.addEventListener('touchstart', onStart, { passive: true });
+    sc.addEventListener('touchmove', onMove, { passive: false });
+    sc.addEventListener('touchend', onEnd);
+    sc.addEventListener('touchcancel', onEnd);
+    sc.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      sc.removeEventListener('touchstart', onStart);
+      sc.removeEventListener('touchmove', onMove);
+      sc.removeEventListener('touchend', onEnd);
+      sc.removeEventListener('touchcancel', onEnd);
+      sc.removeEventListener('wheel', onWheel);
+      window.clearTimeout(wheelTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // double-tap on an empty spot toggles between a compact and a roomy zoom
+  const lastTap = useRef(0);
+  const onTimelineClick = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('[data-ev]')) return;
+    const t = Date.now();
+    if (t - lastTap.current < 300) {
+      const sc = scrollerRef.current; if (!sc) return;
+      const midY = e.clientY - sc.getBoundingClientRect().top;
+      animateZoom(hRef.current < 90 ? 112 : DEFAULT_H, midY);
+      lastTap.current = 0;
+    } else lastTap.current = t;
+  };
+
+  // ── the week strip ──
+  const stripStart = weekStartSat(selDate);
+  const stripDays = Array.from({ length: 7 }, (_, i) => addDays(stripStart, i));
+  const selCount = eventsOn(selDate).length;
+  const monthLabel = selDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+  // ── export ──
+  const handleExportImage = async () => {
+    setExporting(true);
+    try {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      if (!exportRef.current) return;
+      const { toPng } = await import('html-to-image');
+      const dataUrl = await toPng(exportRef.current, { backgroundColor: '#0f172a', pixelRatio: 2 });
+      const link = document.createElement('a');
+      link.download = 'unimate-schedule.png';
+      link.href = dataUrl;
+      link.click();
+    } catch (err) {
+      console.error('Export to image failed:', err);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const colorOf = (ev: ScheduleEvent) => eventColors[ev.type] || '#64748b';
+
+  const renderEvent = (p: Placed, i: number) => {
+    const ev = p.ev;
+    const c = colorOf(ev);
+    const top = yOf(p.s) + 1;
+    const h = Math.max((p.e - p.s) * hourH - 3, 20);
+    const showTime = h >= 44, showRoom = h >= 62 && !!ev.location, showCode = h >= 88 && !!ev.code;
+    const narrow = p.cols > 1;
+    return (
+      <motion.div
+        key={ev.id}
+        data-ev
+        role="button"
+        tabIndex={0}
+        aria-label={`${ev.title}, ${range12(ev.startTime, ev.durationMinutes)}${ev.location ? `, ${ev.location}` : ''}`}
+        onClick={() => onEventClick(ev)}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onEventClick(ev); } }}
+        initial={reduced ? false : { opacity: 0, scale: 0.96 }}
+        animate={{ opacity: 1, scale: 1 }}
+        whileTap={{ scale: 0.97 }}
+        transition={{ type: 'spring', damping: 24, stiffness: 320, delay: reduced ? 0 : Math.min(i, 6) * 0.025 }}
+        style={{
+          position: 'absolute', top, height: h,
+          left: `calc(${(p.col / p.cols) * 100}% + 1px)`, width: `calc(${100 / p.cols}% - 3px)`,
+          boxSizing: 'border-box', overflow: 'hidden', cursor: 'pointer',
+          borderRadius: 9, padding: h < 30 ? '2px 7px' : '5px 8px',
+          background: `color-mix(in srgb, ${c} 28%, var(--sheet-bg))`,
+          boxShadow: `inset 3px 0 0 ${c}`,
+          color: 'var(--text-primary)',
+          display: 'flex', flexDirection: 'column', gap: 1,
+        }}
+      >
+        <div style={{ fontWeight: 700, fontSize: narrow ? '0.7rem' : '0.78rem', lineHeight: 1.18, display: '-webkit-box', WebkitLineClamp: h >= 64 ? 2 : 1, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' }}>
+          {ev.title}
+        </div>
+        {showTime && (
+          <div style={{ fontSize: '0.66rem', fontWeight: 600, color: `color-mix(in srgb, ${c} 65%, var(--text-primary))`, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>
+            {range12(ev.startTime, ev.durationMinutes)}
+          </div>
+        )}
+        {showCode && <div style={{ fontSize: '0.66rem', fontWeight: 600, color: 'var(--text-muted)' }}>{ev.code}</div>}
+        {showRoom && (
+          <div style={{ marginTop: 'auto', display: 'flex', alignItems: 'center', gap: 3, fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', minWidth: 0 }}>
+            <MapPin size={10} style={{ flexShrink: 0 }} />
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{ev.location}</span>
+          </div>
+        )}
+      </motion.div>
+    );
+  };
+
+  const nowV = now.getHours() + now.getMinutes() / 60;
+  const hours = Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+  const circleBtn: React.CSSProperties = { background: 'var(--surface-2)', borderRadius: 10, width: 32, height: 32, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', border: 'none', color: theme.text, cursor: 'pointer' };
 
   return (
-    <div style={{height: "100%", display: "flex", flexDirection: "column", padding: "10px 10px calc(86px + env(safe-area-inset-bottom)) 10px", overflow: "hidden"}}>
-        <div style={{...styles.header, marginBottom: '10px'}}>
-          <div>
-             <div style={{display: 'flex', alignItems: 'center', gap: '12px'}}>
-                <h1 style={{...styles.title, fontSize: '1.5rem', textShadow: 'none'}}>Schedule</h1>
-                <div style={{position: 'relative'}}>
-                   <select value={activeProfileId} onChange={(e) => onProfileChange(e.target.value)} style={{appearance: 'none', background: 'var(--surface-2)', border: '1px solid var(--line)', color: theme.text, fontSize: '0.8rem', padding: '6px 24px 6px 10px', borderRadius: '12px', outline: 'none', fontWeight: 600, cursor: 'pointer', backdropFilter: 'blur(10px)'}}>
-                     {profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                   </select>
-                   <ChevronDown size={14} style={{position: 'absolute', right: '6px', top: '50%', transform: 'translateY(-50%)', color: theme.textMuted, pointerEvents: 'none'}} />
-                </div>
-             </div>
-             <div style={{display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px'}}>
-                 <button onClick={() => handleNavWeek('prev')} style={{background: 'var(--surface-2)', borderRadius: '10px', width: '32px', height: '32px', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', border: 'none', color: theme.text, cursor: 'pointer'}}><ChevronLeft size={18}/></button>
-                 <span style={{fontSize: '0.85rem', color: theme.textMuted, fontWeight: 600, letterSpacing: '0.5px'}}>
-                   {formatDate(currentWeekStart)} – {formatDate(weekEnd)}
-                 </span>
-                 <button onClick={() => handleNavWeek('next')} style={{background: 'var(--surface-2)', borderRadius: '10px', width: '32px', height: '32px', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', border: 'none', color: theme.text, cursor: 'pointer'}}><ChevronRight size={18}/></button>
-                 
-                 {!isCurrentWeek && (
-                    <button 
-                        onClick={handleReturnToCurrentWeek}
-                        style={{
-                            background: 'rgba(25, 184, 166, 0.2)', 
-                            border: '1px solid rgba(25, 184, 166, 0.4)', 
-                            borderRadius: '8px', 
-                            padding: '4px 8px', 
-                            color: theme.accent, 
-                            cursor: 'pointer',
-                            fontSize: '0.75rem',
-                            fontWeight: 600,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            marginLeft: '8px',
-                            animation: 'fadeIn 0.2s'
-                        }}
-                    >
-                        <RotateCcw size={12} /> Current Week
-                    </button>
-                 )}
-             </div>
-           </div>
-           <div style={{position: 'relative'}}>
-               <button 
-                onClick={() => setIsActionsMenuOpen(!isActionsMenuOpen)}
-                style={{
-                    background: 'var(--surface-2)', 
-                    border: '1px solid var(--line)', 
-                    borderRadius: '50%', 
-                    width: '36px', 
-                    height: '36px', 
-                    padding: 0, 
-                    justifyContent: 'center', 
-                    display: 'flex',
-                    alignItems: 'center',
-                    color: 'var(--text-primary)',
-                    cursor: 'pointer',
-                    boxShadow: 'none',
-                    transition: 'all 0.2s'
-                }}
-                title="Actions"
-               >
-                <MoreHorizontal size={18} />
-               </button>
-
-               {isActionsMenuOpen && (
-                   <>
-                       <div className="fixed inset-0 z-[1999]" onClick={() => setIsActionsMenuOpen(false)} />
-                       <div className="absolute right-0 mt-2 w-48 bg-[#06262a] border border-white/10 rounded-xl shadow-2xl z-[2000] overflow-hidden py-1 animate-in fade-in slide-in-from-top-2">
-                           <button 
-                               onClick={() => { onAddEventClick(); setIsActionsMenuOpen(false); }}
-                               className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"
-                           >
-                               <Plus size={16} className="text-white" /> Add Event
-                           </button>
-                           <button 
-                               onClick={() => { onSmartImportClick(); setIsActionsMenuOpen(false); }}
-                               className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"
-                           >
-                               <Brain size={16} className="text-teal-400" /> Smart Import
-                           </button>
-                           <button 
-                               onClick={() => { setIsSyncModalOpen(true); setIsActionsMenuOpen(false); }}
-                               className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"
-                           >
-                               <Download size={16} className="text-emerald-400" /> Export (ICS)
-                           </button>
-                           <button 
-                               onClick={() => { handleExportImage(); setIsActionsMenuOpen(false); }}
-                               className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"
-                           >
-                               <Download size={16} className="text-blue-400" /> Export (Image)
-                           </button>
-                           <div className="h-px bg-white/10 my-1"></div>
-                           <button 
-                               onClick={() => { onClearScheduleClick(); setIsActionsMenuOpen(false); }}
-                               className="w-full px-4 py-3 text-left text-sm font-semibold text-red-400 hover:bg-white/10 flex items-center gap-3 transition-colors"
-                           >
-                               <Trash2 size={16} /> Clear Schedule
-                           </button>
-                       </div>
-                   </>
-               )}
-           </div>
-        </div>
-
-        <div ref={scrollContainerRef} className="hide-scroll" style={{...styles.scheduleWrapper, flex: '0 1 auto', minHeight: 0, maxHeight: 'none', backdropFilter: 'var(--glass-blur)', WebkitBackdropFilter: 'var(--glass-blur)', boxShadow: 'var(--glass-shadow)', backgroundColor: 'var(--grid-bg)', overscrollBehavior: 'contain', borderRadius: '18px'}}>
-            <div ref={scheduleRef} style={{...styles.scheduleContainer, gridTemplateColumns: gridTemplateColumns, width: 'max-content', minWidth: '100%'}}>
-             <div style={{...styles.scheduleHeaderCell, left: 0, zIndex: 30, backgroundColor: 'var(--grid-head)', backdropFilter: 'none'}}></div>
-             {periods.map((p, _i) => (
-               p.isBreak ? <div key={p.id} style={{...styles.scheduleHeaderCell, padding: 0, backgroundColor: 'var(--grid-head)', backdropFilter: 'none', borderRight: 'none'}} /> : 
-                 <div key={p.id} style={{...styles.scheduleHeaderCell, backgroundColor: 'var(--grid-head)', backdropFilter: 'none'}}>
-                   <span style={{color: "var(--accent-text)", fontSize: "0.72rem", fontWeight: 800, textTransform: 'uppercase', marginBottom: '1px'}}>{p.label}</span>
-                   <span style={{color: "var(--text-muted)", fontSize: "0.66rem", fontWeight: 600, whiteSpace: "nowrap"}}>
-                     {to12h(p.startTime || "").replace(/ (AM|PM)$/, '')} – {to12h(p.endTime || "").replace(/ (AM|PM)$/, '')}
-                   </span>
-                 </div>
-             ))}
-
-             {days.map((dayName, dayIndex) => {
-               const rowDate = addDays(currentWeekStart, dayIndex);
-               const rowDateStr = getLocalISOString(rowDate);
-               const isToday = getLocalISOString() === rowDateStr;
-               const rowStyle = isToday ? { backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)' } : {};
-               const dayCellBg = isToday ? 'color-mix(in srgb, var(--accent) 22%, var(--grid-head))' : 'var(--grid-head)';
-
-               return (
-                 <React.Fragment key={dayName}>
-                   <div style={{...styles.scheduleDayCell, backgroundColor: dayCellBg, backdropFilter: 'none', boxShadow: isToday ? 'inset 3px 0 0 var(--accent)' : 'none', color: isToday ? 'var(--accent-text)' : theme.text}}>
-                     <span style={{fontSize: "0.7rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: '0.5px'}}>{dayName.slice(0, 3)}</span>
-                     <span style={styles.dateBadge}>{formatDate(rowDate)}</span>
-                   </div>
-                   {periods.map((p, pIdx) => {
-                      if (p.isBreak) return <div key={`${dayName}-${p.id}`} style={{...styles.scheduleBreakCell, ...rowStyle}}></div>;
-                      
-                      const cellEvents = events.filter(e => {
-                         if (e.scheduleId !== activeProfileId) return false;
-                         const isCorrectPeriod = getEventPeriodIndex(e.startTime) === pIdx;
-                         if (!isCorrectPeriod) return false;
-                         if (e.isRecurring && e.dayOfWeek === dayName) return true;
-                         if (!e.isRecurring && e.date === rowDateStr) return true;
-                         return false;
-                      });
-
-                      const isDraggedOver = draggedOverCell?.day === dayName && draggedOverCell?.periodIdx === pIdx;
-                      const cellHighlightStyle = isDraggedOver ? { 
-                          backgroundColor: 'rgba(25, 184, 166, 0.2)',
-                          boxShadow: 'inset 0 0 0 2px rgba(25, 184, 166, 0.5)',
-                          zIndex: 10
-                      } : {};
-
-                      return (
-                        <div 
-                            key={`${dayName}-${p.id}`} 
-                            style={{...styles.scheduleContentCell, minHeight: '82px', ...rowStyle, ...cellHighlightStyle, transition: 'all 0.2s'}}
-                            onDragOver={(e) => handleDragOver(e, dayName, pIdx)}
-                            onDrop={(e) => handleDrop(e, dayName, rowDateStr, pIdx)}
-                        >
-                           {cellEvents.length > 0 && (
-                               cellEvents.length === 1 ? (
-                                   renderEventCard(cellEvents[0])
-                               ) : (
-                                   <div style={{display: 'flex', gap: '3px', width: '100%', height: '100%'}}>
-                                       <div style={{flex: 1, minWidth: 0}}>
-                                           {renderEventCard(cellEvents[0], true)}
-                                       </div>
-                                       <div 
-                                           onClick={(e) => { e.stopPropagation(); setExpandedSlot(cellEvents); }}
-                                           style={{
-                                               width: '24px', 
-                                               borderRadius: '7px', 
-                                               backgroundColor: 'rgba(255,255,255,0.1)', 
-                                               border: '1px solid rgba(255,255,255,0.1)', 
-                                               display: 'flex', 
-                                               alignItems: 'center', 
-                                               justifyContent: 'center', 
-                                               cursor: 'pointer', 
-                                               color: '#fff', 
-                                               fontWeight: 800, 
-                                               fontSize: '0.65rem',
-                                               flexShrink: 0,
-                                               transition: 'background 0.2s',
-                                               boxShadow: '0 4px 10px rgba(0,0,0,0.2)'
-                                           }}
-                                           onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.2)'}
-                                           onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.1)'}
-                                       >
-                                           +{cellEvents.length - 1}
-                                       </div>
-                                   </div>
-                               )
-                           )}
-                        </div>
-                      );
-                   })}
-                 </React.Fragment>
-               );
-             })}
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', padding: '10px 10px calc(86px + env(safe-area-inset-bottom)) 10px', overflow: 'hidden' }}>
+      {/* title, profile, actions */}
+      <div style={{ ...styles.header, marginBottom: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <h1 style={{ ...styles.title, fontSize: '1.5rem', textShadow: 'none' }}>Schedule</h1>
+          <div style={{ position: 'relative' }}>
+            <select value={activeProfileId} onChange={e => onProfileChange(e.target.value)} aria-label="Schedule profile" style={{ appearance: 'none', background: 'var(--surface-2)', border: '1px solid var(--line)', color: theme.text, fontSize: '0.8rem', padding: '6px 24px 6px 10px', borderRadius: 12, outline: 'none', fontWeight: 600, cursor: 'pointer', backdropFilter: 'blur(10px)' }}>
+              {profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <ChevronDown size={14} style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', color: theme.textMuted, pointerEvents: 'none' }} />
           </div>
         </div>
+        <div style={{ position: 'relative' }}>
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => setIsActionsMenuOpen(o => !o)}
+            aria-label="Actions"
+            aria-expanded={isActionsMenuOpen}
+            style={{ background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: '50%', width: 36, height: 36, padding: 0, justifyContent: 'center', display: 'flex', alignItems: 'center', color: 'var(--text-primary)', cursor: 'pointer' }}
+          >
+            <MoreHorizontal size={18} />
+          </motion.button>
+          <AnimatePresence>
+            {isActionsMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-[1999]" onClick={() => setIsActionsMenuOpen(false)} />
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.92, y: -6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.12 } }}
+                  transition={{ type: 'spring', damping: 26, stiffness: 420 }}
+                  style={{ transformOrigin: 'top right' }}
+                  className="absolute right-0 mt-2 w-48 bg-[#06262a] border border-white/10 rounded-xl shadow-2xl z-[2000] overflow-hidden py-1"
+                >
+                  <button onClick={() => { onAddEventClick(); setIsActionsMenuOpen(false); }} className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"><Plus size={16} className="text-white" /> Add Event</button>
+                  <button onClick={() => { onSmartImportClick(); setIsActionsMenuOpen(false); }} className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"><Brain size={16} className="text-teal-400" /> Smart Import</button>
+                  <button onClick={() => { setIsSyncModalOpen(true); setIsActionsMenuOpen(false); }} className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"><Download size={16} className="text-emerald-400" /> Export (ICS)</button>
+                  <button onClick={() => { handleExportImage(); setIsActionsMenuOpen(false); }} className="w-full px-4 py-3 text-left text-sm font-semibold text-white hover:bg-white/10 flex items-center gap-3 transition-colors"><Download size={16} className="text-blue-400" /> Export (Image)</button>
+                  <div className="h-px bg-white/10 my-1"></div>
+                  <button onClick={() => { onClearScheduleClick(); setIsActionsMenuOpen(false); }} className="w-full px-4 py-3 text-left text-sm font-semibold text-red-400 hover:bg-white/10 flex items-center gap-3 transition-colors"><Trash2 size={16} /> Clear Schedule</button>
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
 
-        {expandedSlot && (
-            <div style={styles.modalOverlay} onClick={() => setExpandedSlot(null)}>
-                <div style={{...styles.modalContent, width: '90%', maxWidth: '320px'}} onClick={e => e.stopPropagation()}>
-                    <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px'}}>
-                        <h3 style={{margin: 0, fontSize: '1rem', fontWeight: 800}}>Time Slot Events</h3>
-                        <button onClick={() => setExpandedSlot(null)} style={{background: 'none', border: 'none', color: theme.textMuted, cursor: 'pointer'}}><X size={18}/></button>
-                    </div>
-                    <div style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>
-                        {expandedSlot.map(ev => {
-                             const bg = eventFill(eventColors[ev.type] || '#64748b');
-                             const txtColor = getContrastColor(bg);
-                             return (
-                                 <div 
-                                    key={ev.id} 
-                                    onClick={() => { setExpandedSlot(null); onEventClick(ev); }}
-                                    style={{
-                                        backgroundColor: bg, 
-                                        borderRadius: '10px', 
-                                        padding: '10px', 
-                                        cursor: 'pointer',
-                                        display: 'flex', 
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        boxShadow: '0 4px 10px rgba(0,0,0,0.2)'
-                                    }}
-                                 >
-                                     <div>
-                                         <div style={{fontSize: '0.65rem', fontWeight: 800, opacity: 0.8, textTransform: 'uppercase', color: txtColor}}>{ev.type}</div>
-                                         <div style={{fontSize: '0.9rem', fontWeight: 700, color: txtColor}}>{ev.title}</div>
-                                         <div style={{fontSize: '0.75rem', opacity: 0.9, marginTop: '2px', color: txtColor}}>{ev.location}</div>
-                                     </div>
-                                     <div style={{background: 'rgba(0,0,0,0.2)', padding: '5px 8px', borderRadius: '7px', fontSize: '0.75rem', fontWeight: 600, color: txtColor}}>
-                                         {to12h(ev.startTime)}
-                                     </div>
-                                 </div>
-                             )
-                        })}
-                    </div>
+      {/* month, day summary, today, week arrows */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 6 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: '1.05rem', fontWeight: 800, letterSpacing: '-0.01em', color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>{monthLabel}</div>
+          <div style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {selDate.toLocaleDateString('en-US', { weekday: 'long' })}, {fmtShort(selDate)} · {selCount === 0 ? 'No classes' : `${selCount} class${selCount === 1 ? '' : 'es'}`}
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <AnimatePresence initial={false}>
+            {!isTodaySel && (
+              <motion.button
+                key="today"
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.85 }}
+                whileTap={{ scale: 0.94 }}
+                transition={{ type: 'spring', damping: 24, stiffness: 400 }}
+                onClick={() => goToDate(new Date())}
+                style={{ background: 'color-mix(in srgb, var(--accent) 18%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 40%, transparent)', borderRadius: 999, padding: '0 12px', height: 32, color: 'var(--accent-text)', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 700 }}
+              >
+                Today
+              </motion.button>
+            )}
+          </AnimatePresence>
+          <motion.button whileTap={{ scale: 0.9 }} aria-label="Previous week" onClick={() => goToDate(addDays(selDate, -7))} style={circleBtn}><ChevronLeft size={18} /></motion.button>
+          <motion.button whileTap={{ scale: 0.9 }} aria-label="Next week" onClick={() => goToDate(addDays(selDate, 7))} style={circleBtn}><ChevronRight size={18} /></motion.button>
+        </div>
+      </div>
+
+      {/* week strip */}
+      <div style={{ position: 'relative', height: 64, marginBottom: 8, flexShrink: 0 }}>
+        <AnimatePresence initial={false} mode="popLayout" custom={weekDir.current}>
+          <motion.div
+            key={getLocalISOString(stripStart)}
+            custom={weekDir.current}
+            variants={{
+              enter: (d: number) => ({ opacity: 0, x: reduced ? 0 : d * 28 }),
+              center: { opacity: 1, x: 0 },
+              exit: (d: number) => ({ opacity: 0, x: reduced ? 0 : d * -28 }),
+            }}
+            initial="enter" animate="center" exit="exit"
+            transition={{ duration: reduced ? 0 : 0.26, ease: [0.32, 0.72, 0, 1] }}
+            style={{ position: 'absolute', inset: 0, display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)' }}
+          >
+            {stripDays.map(d => {
+              const selected = dayDiff(d, selDate) === 0;
+              const isToday = dayDiff(d, today) === 0;
+              const has = eventsOn(d).length > 0;
+              return (
+                <button
+                  key={d.getTime()}
+                  onClick={() => goToDate(d)}
+                  aria-label={d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+                  aria-pressed={selected}
+                  aria-current={isToday ? 'date' : undefined}
+                  style={{ background: 'transparent', border: 0, padding: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, cursor: 'pointer', WebkitTapHighlightColor: 'transparent' }}
+                >
+                  <span style={{ fontSize: '0.64rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: selected || isToday ? 'var(--accent-text)' : 'var(--text-muted)' }}>{d.toLocaleDateString('en-US', { weekday: 'short' })}</span>
+                  <span style={{ position: 'relative', width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    {selected && (
+                      <motion.span layoutId="day-pill" transition={reduced ? { duration: 0 } : { type: 'spring', damping: 26, stiffness: 380 }} style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: 'var(--accent)' }} />
+                    )}
+                    <span style={{ position: 'relative', fontSize: '1.02rem', fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: selected ? 'var(--on-accent)' : isToday ? 'var(--accent-text)' : 'var(--text-primary)' }}>{d.getDate()}</span>
+                  </span>
+                  <span style={{ width: 4, height: 4, borderRadius: '50%', background: has ? (selected ? 'var(--accent)' : 'var(--text-muted)') : 'transparent', opacity: has ? 0.9 : 0 }} />
+                </button>
+              );
+            })}
+          </motion.div>
+        </AnimatePresence>
+      </div>
+
+      {/* the timeline */}
+      <div style={{ flex: 1, minHeight: 0, position: 'relative', borderRadius: 18, overflow: 'hidden', background: 'var(--grid-bg)', border: '1px solid var(--line)', boxShadow: 'var(--glass-shadow)' }}>
+        <div ref={scrollerRef} className="hide-scroll" style={{ height: '100%', overflowY: 'auto', overflowX: 'hidden', overscrollBehaviorY: 'contain', WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}>
+          <div style={{ position: 'relative', height: totalH }} onClick={onTimelineClick}>
+            {/* hour lines stay put while the days slide over them */}
+            {hours.map(h => (
+              <React.Fragment key={h}>
+                <div aria-hidden style={{ position: 'absolute', left: GUTTER, right: 0, top: yOf(h), height: 1, background: 'var(--line)', opacity: 0.8 }} />
+                <div aria-hidden style={{ position: 'absolute', left: 0, width: GUTTER - 8, top: yOf(h), transform: 'translateY(-50%)', textAlign: 'right', fontSize: '0.66rem', fontWeight: 600, color: 'var(--text-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                  {h === lo ? '' : hourLabel(h)}
                 </div>
-            </div>
-        )}
+                {hourH >= 90 && h < hi && (
+                  <div aria-hidden style={{ position: 'absolute', left: GUTTER, right: 0, top: yOf(h + 0.5), height: 0, borderTop: '1px dashed var(--line)', opacity: 0.45 }} />
+                )}
+              </React.Fragment>
+            ))}
 
-        <SyncCalendarModal 
-            isOpen={isSyncModalOpen} 
-            onClose={() => setIsSyncModalOpen(false)} 
-            events={events} 
-        />
+            {/* the days: a horizontal, snapping row */}
+            <div
+              ref={rowRef}
+              onScroll={onRowScroll}
+              className="hide-scroll"
+              style={{ position: 'absolute', left: GUTTER, right: 0, top: 0, bottom: 0, display: 'flex', overflowX: 'auto', overflowY: 'hidden', scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain', WebkitOverflowScrolling: 'touch', touchAction: 'pan-x pan-y' }}
+            >
+              {Array.from({ length: WINDOW_DAYS }, (_, i) => {
+                const d = addDays(base, i);
+                const isToday = dayDiff(d, today) === 0;
+                const placed = layoutDay(eventsOn(d));
+                return (
+                  <div key={d.getTime()} role="group" aria-label={d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })} style={{ position: 'relative', flex: '0 0 100%', height: '100%', scrollSnapAlign: 'start', scrollSnapStop: 'always' }}>
+                    <div style={{ position: 'absolute', inset: '0 8px 0 4px' }}>
+                      {placed.map((p, k) => renderEvent(p, k))}
+                      {isToday && nowV >= lo && nowV <= hi && (
+                        <div aria-hidden style={{ position: 'absolute', left: -4, right: -8, top: yOf(nowV), height: 2, background: '#ff453a', borderRadius: 2, zIndex: 5, pointerEvents: 'none' }}>
+                          <span style={{ position: 'absolute', left: -2, top: -3, width: 8, height: 8, borderRadius: '50%', background: '#ff453a' }} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* a plain week summary, drawn off screen only while exporting the picture */}
+      {exporting && (
+        <div ref={exportRef} style={{ position: 'fixed', left: -10000, top: 0, width: 720, padding: 24, background: '#0f172a', color: '#fff', fontFamily: 'inherit' }}>
+          <div style={{ fontSize: 22, fontWeight: 800, marginBottom: 14 }}>Schedule · {fmtShort(stripStart)} – {fmtShort(addDays(stripStart, 6))}</div>
+          {stripDays.map(d => {
+            const list = layoutDay(eventsOn(d)).sort((a, b) => a.s - b.s);
+            return (
+              <div key={d.getTime()} style={{ display: 'flex', gap: 14, padding: '10px 0', borderTop: '1px solid rgba(255,255,255,0.12)' }}>
+                <div style={{ width: 86, flexShrink: 0, fontWeight: 800, fontSize: 14 }}>{d.toLocaleDateString('en-US', { weekday: 'short' })}<div style={{ fontWeight: 600, fontSize: 12, opacity: 0.6 }}>{fmtShort(d)}</div></div>
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {list.length === 0 && <div style={{ opacity: 0.45, fontSize: 13 }}>No classes</div>}
+                  {list.map(p => (
+                    <div key={p.ev.id} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
+                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: colorOf(p.ev), flexShrink: 0 }} />
+                      <span style={{ width: 150, flexShrink: 0, opacity: 0.7 }}>{range12(p.ev.startTime, p.ev.durationMinutes)}</span>
+                      <span style={{ fontWeight: 700 }}>{p.ev.title}</span>
+                      {p.ev.location && <span style={{ opacity: 0.6, marginLeft: 'auto' }}>{p.ev.location}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <SyncCalendarModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} events={events} />
     </div>
   );
 };

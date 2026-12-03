@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Collapse from './ui/Collapse';
 import { supabase } from '../lib/supabase';
-import { Plus, Trash2, Palette, Layers, Loader2, LogOut, ChevronDown, AlertTriangle, User, Shield, MessageSquare, ChevronRight, Columns, KeyRound, Headset, Fingerprint, Bell } from 'lucide-react';
+import { Plus, Trash2, Palette, Layers, Loader2, LogOut, ChevronDown, AlertTriangle, User, Shield, MessageSquare, ChevronRight, Columns, KeyRound, Headset, Fingerprint, Bell, Dumbbell, Calculator, CheckSquare } from 'lucide-react';
 import { ScheduleProfile, EventColorMap, EventType, ScheduleEvent, PeriodDefinition, ThemeMode, ViewState } from '../types';
 import { styles } from '../theme';
 import ScheduleSettings from './ScheduleSettings';
@@ -87,7 +87,7 @@ const GroupCard = ({ children, className = "" }: any) => {
 };
 
 const Settings: React.FC<SettingsProps> = ({
-    profiles, activeProfileId, eventColors, onAddProfile, onSwitchProfile, onDeleteProfile, onUpdateColor, onResetApp, onSignOut, periods, setPeriods, accountInfo, onUpdateAccount, openSupportKey, onSupportOpened,
+    profiles, activeProfileId, eventColors, onAddProfile, onSwitchProfile, onDeleteProfile, onUpdateColor, onResetApp, onSignOut, periods, setPeriods, accountInfo, onUpdateAccount, openSupportKey, onSupportOpened, onNavigate,
 }) => {
     const [newProfileName, setNewProfileName] = useState('');
     const [isScheduleSettingsExpanded, setIsScheduleSettingsExpanded] = useState(false);
@@ -144,6 +144,24 @@ const Settings: React.FC<SettingsProps> = ({
             </header>
 
             <div className="space-y-6">
+
+                {/* --- TOOLS --- */}
+                <GroupCard>
+                    {([
+                        { v: 'gym', label: 'Gym', sub: 'Workouts, food and water', icon: Dumbbell },
+                        { v: 'grades', label: 'Grade calculator', sub: 'Plan your marks per course', icon: Calculator },
+                        { v: 'todo', label: 'To-Do', sub: 'Your task list', icon: CheckSquare },
+                    ] as const).map((t, i) => (
+                        <button key={t.v} onClick={() => onNavigate(t.v as ViewState)} className="flex w-full items-center gap-3 border-0 bg-transparent px-4 py-3 text-left active:bg-white/5" style={{ borderTop: i ? '1px solid var(--line)' : 'none', color: 'inherit' }}>
+                            <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px]" style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent)' }}><t.icon size={17} /></span>
+                            <span className="min-w-0 flex-1">
+                                <span className="block text-[15px] font-semibold text-white">{t.label}</span>
+                                <span className="block text-[12px] text-white/40">{t.sub}</span>
+                            </span>
+                            <ChevronRight size={16} className="text-white/25" />
+                        </button>
+                    ))}
+                </GroupCard>
 
                 {/* --- PERSONAL GROUP --- */}
                 <GroupCard>
