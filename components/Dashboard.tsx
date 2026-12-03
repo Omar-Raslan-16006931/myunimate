@@ -463,8 +463,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
                   className="flex w-full items-center gap-3 border-0 bg-transparent px-3.5 py-3 text-left transition-colors active:bg-[var(--surface-2)]"
                   style={{ borderTop: i ? '1px solid var(--line)' : 'none' }}
                 >
-                  <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px]" style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent)' }}>
-                    <r.Icon size={17} />
+                  <span className="flex w-[26px] shrink-0 items-center justify-center" style={{ color: 'var(--accent)' }}>
+                    <r.Icon size={22} />
                   </span>
                   <span className="min-w-0 flex-1 text-[0.95rem] font-semibold" style={{ color: 'var(--text-primary)' }}>{r.label}</span>
                   <span className="min-w-[4.5rem] max-w-[45%]"><PortalSub ready={!!portal} text={r.text} accent={r.accent} /></span>
