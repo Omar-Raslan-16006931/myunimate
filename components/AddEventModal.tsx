@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Loader2, ChevronDown, ChevronsUpDown } from 'lucide-react';
+import { Loader2, ChevronDown, ChevronRight, ChevronsUpDown, Camera } from 'lucide-react';
 import { ScheduleEvent, EventColorMap, EventType, PeriodDefinition, CourseGrade } from '../types';
 import { getLocalISOString } from '../constants';
 import Sheet, { riseItem, riseParent } from './Sheet';
@@ -13,6 +13,8 @@ interface AddEventModalProps {
   initialData: Partial<ScheduleEvent> | null;
   periods: PeriodDefinition[];
   courses?: CourseGrade[];
+  /** Opens the AI import (photo or screenshot of a whole schedule). */
+  onImport?: () => void;
 }
 
 const WEEK = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
@@ -34,7 +36,6 @@ const minsOf = (t: string) => { const [h, m] = t.split(':').map(Number); return 
 
 // ── small building blocks ──
 const field: React.CSSProperties = { background: 'var(--sheet-field)', border: '1px solid var(--line)' };
-const sectionLabel = 'mb-1.5 mt-5 px-1.5 text-[11px] font-extrabold uppercase tracking-[0.08em]';
 // 16px+ text so iOS does not zoom in when a field is tapped
 const inputBase = 'w-full min-w-0 bg-transparent border-0 outline-none text-[16px] font-semibold';
 
@@ -89,9 +90,8 @@ const Switch: React.FC<{ on: boolean; onChange: (v: boolean) => void; label: str
   </button>
 );
 
-const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, eventColors, initialData, periods, courses = [] }) => {
+const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, eventColors, initialData, periods, courses = [], onImport }) => {
   const [formData, setFormData] = useState<Partial<ScheduleEvent>>({ ...DEFAULTS, date: getLocalISOString() });
-  const [timeMode, setTimeMode] = useState<'time' | 'slot'>('slot');
   const [showCoursePicker, setShowCoursePicker] = useState(false);
   const [addToGrades, setAddToGrades] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -108,8 +108,6 @@ const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, 
       ? { ...DEFAULTS, ...initialData, dayOfWeek: initialData.dayOfWeek || 'Saturday', date: initialData.date || getLocalISOString() }
       : { ...DEFAULTS, date: getLocalISOString() };
     setFormData(next);
-    const onSlot = slots.some(p => p.startTime === next.startTime);
-    setTimeMode(onSlot || !initialData ? 'slot' : 'time');
     setAddToGrades(false);
     setShowCoursePicker(false);
     setSaveError(null);
@@ -176,21 +174,48 @@ const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, 
         initial="hidden"
         animate="show"
       >
-        {/* name */}
-        <motion.div variants={riseItem}>
-          <div className={`${sectionLabel} flex items-center justify-between`} style={{ color: 'var(--text-muted)' }}>
-            <span>Class</span>
-            {courses.length > 0 && (
+        {/* AI import of a whole schedule */}
+        {!isEdit && onImport && (
+          <motion.button
+            variants={riseItem}
+            whileTap={{ scale: 0.985 }}
+            onClick={() => { onClose(); onImport(); }}
+            className="mt-1 flex w-full items-center gap-3 rounded-[18px] px-3 py-3 text-left"
+            style={{ background: 'color-mix(in srgb, var(--accent) 9%, transparent)', border: '1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent)', color: 'var(--text-primary)' }}
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>
+              <Camera size={20} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[16px] font-extrabold leading-tight">Import whole schedule</span>
+              <span className="block text-[13px] font-medium" style={{ color: 'var(--text-muted)' }}>From a photo or screenshot</span>
+            </span>
+            <ChevronRight size={18} style={{ color: 'var(--text-muted)' }} />
+          </motion.button>
+        )}
+
+        {/* every week / one date */}
+        <motion.div variants={riseItem} className="mt-3 flex rounded-[14px] p-1" style={field} role="tablist" aria-label="Repeat">
+          {([['Every week', true], ['One date', false]] as const).map(([label, rec]) => {
+            const on = !!formData.isRecurring === rec;
+            return (
               <button
-                onClick={() => setShowCoursePicker(v => !v)}
-                className="flex items-center gap-1 border-0 bg-transparent p-0 text-[11px] font-extrabold uppercase tracking-[0.06em]"
-                style={{ color: 'var(--hero-progress)' }}
+                key={label}
+                role="tab"
+                aria-selected={on}
+                onClick={() => set({ isRecurring: rec })}
+                className="relative h-10 flex-1 rounded-[11px] border-0 bg-transparent text-[15px] font-bold"
+                style={{ color: on ? 'var(--text-primary)' : 'var(--text-muted)' }}
               >
-                My courses
-                <motion.span animate={{ rotate: showCoursePicker ? 180 : 0 }} className="flex"><ChevronDown size={13} /></motion.span>
+                {on && <motion.span layoutId="repeat-pill" transition={{ type: 'spring', damping: 28, stiffness: 420 }} className="absolute inset-0 rounded-[11px]" style={{ background: 'var(--surface-2)' }} />}
+                <span className="relative">{label}</span>
               </button>
-            )}
-          </div>
+            );
+          })}
+        </motion.div>
+
+        {/* name, code, group, room */}
+        <motion.div variants={riseItem} className="mt-3">
           <AnimatePresence initial={false}>
             {showCoursePicker && (
               <motion.div
@@ -209,7 +234,7 @@ const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, 
                       style={{ borderTop: i ? '1px solid var(--line)' : undefined, color: 'var(--text-primary)' }}
                     >
                       <span className="truncate text-[15px] font-bold">{c.title}</span>
-                      {c.code && <span className="shrink-0 text-[13px] font-bold" style={{ color: 'var(--text-muted)' }}>{c.code}</span>}
+                      {c.code && <span className="shrink-0 font-mono text-[13px] font-bold" style={{ color: 'var(--text-muted)' }}>{c.code}</span>}
                     </button>
                   ))}
                 </div>
@@ -217,28 +242,49 @@ const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, 
             )}
           </AnimatePresence>
           <div className="overflow-hidden rounded-2xl" style={field}>
-            <div className="px-3.5 py-3">
+            <div className="flex min-h-[50px] items-center gap-3 px-3.5">
+              <span className="w-[64px] shrink-0 text-[15px] font-semibold" style={{ color: 'var(--text-muted)' }}>Title</span>
               <input
                 list="course-suggestions"
-                className={`${inputBase} text-[19px] font-extrabold`}
+                className={`${inputBase} flex-1`}
                 style={{ color: 'var(--text-primary)' }}
                 placeholder="Class name"
                 maxLength={60}
                 value={formData.title || ''}
                 onChange={e => setTitle(e.target.value)}
               />
+              {courses.length > 0 && (
+                <button
+                  onClick={() => setShowCoursePicker(v => !v)}
+                  aria-expanded={showCoursePicker}
+                  className="flex shrink-0 items-center gap-0.5 rounded-full border-0 px-2.5 py-1 text-[12px] font-extrabold"
+                  style={{ background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent-text)' }}
+                >
+                  My courses
+                  <motion.span animate={{ rotate: showCoursePicker ? 180 : 0 }} className="flex"><ChevronDown size={13} /></motion.span>
+                </button>
+              )}
               <datalist id="course-suggestions">
                 {courses.map((c, i) => <option key={i} value={c.title} />)}
               </datalist>
             </div>
-            <Row label="Code">
-              <input className={`${inputBase} text-right`} style={{ color: 'var(--text-primary)' }} maxLength={15} placeholder="CS101"
-                value={formData.code || ''} onChange={e => set({ code: e.target.value })} />
-            </Row>
-            <Row label="Group">
-              <input className={`${inputBase} text-right`} style={{ color: 'var(--text-primary)' }} maxLength={15} placeholder="A1"
-                value={formData.group || ''} onChange={e => set({ group: e.target.value })} />
-            </Row>
+            {([
+              ['Code', 'code', 'CSEN 704', 15, true],
+              ['Group', 'group', 'Tutorial 7', 15, false],
+              ['Room', 'location', 'B4.112', 30, true],
+            ] as const).map(([label, key, ph, max, mono]) => (
+              <div key={key} className="flex min-h-[50px] items-center gap-3 px-3.5" style={{ borderTop: '1px solid var(--line)' }}>
+                <span className="w-[64px] shrink-0 text-[15px] font-semibold" style={{ color: 'var(--text-muted)' }}>{label}</span>
+                <input
+                  className={`${inputBase} flex-1 ${mono ? 'font-mono' : ''}`}
+                  style={{ color: 'var(--text-primary)' }}
+                  maxLength={max}
+                  placeholder={ph}
+                  value={(formData[key] as string) || ''}
+                  onChange={e => set({ [key]: e.target.value } as Partial<ScheduleEvent>)}
+                />
+              </div>
+            ))}
             {!isEdit && (
               <Row label="Add to my courses">
                 <Switch on={addToGrades} onChange={setAddToGrades} label="Add to my courses" />
@@ -247,128 +293,127 @@ const AddEventModal: React.FC<AddEventModalProps> = ({ isOpen, onClose, onSave, 
           </div>
         </motion.div>
 
-        {/* type */}
-        <motion.div variants={riseItem}>
-          <div className={sectionLabel} style={{ color: 'var(--text-muted)' }}>Type</div>
-          <div className="overflow-hidden rounded-2xl" style={field}>
-            <Picker
-              last
-              label="Type"
-              value={String(formData.type)}
-              onChange={v => set({ type: v as EventType })}
-              options={types.map(t => ({ value: t, label: t.charAt(0).toUpperCase() + t.slice(1) }))}
-              display={
-                <span className="flex items-center gap-2.5 text-[16px] font-bold capitalize">
-                  <span className="h-[9px] w-[9px] rounded-full" style={{ background: eventColors[formData.type as EventType] }} />
-                  {formData.type}
-                </span>
-              }
-            />
-          </div>
-        </motion.div>
-
-        {/* when */}
-        <motion.div variants={riseItem}>
-          <div className={sectionLabel} style={{ color: 'var(--text-muted)' }}>When</div>
-          <div className="overflow-hidden rounded-2xl" style={field}>
-            <Row label="Repeats weekly" first>
-              <Switch on={!!formData.isRecurring} onChange={v => set({ isRecurring: v })} label="Repeats weekly" />
-            </Row>
-            <AnimatePresence initial={false} mode="wait">
-              {formData.isRecurring ? (
-                <motion.div key="days" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
-                  className="grid grid-cols-7 gap-1 px-2.5 py-2.5" style={{ borderTop: '1px solid var(--line)' }}>
-                  {WEEK.map(d => {
-                    const on = formData.dayOfWeek === d;
-                    return (
-                      <motion.button
-                        key={d}
-                        whileTap={{ scale: 0.9 }}
-                        onClick={() => set({ dayOfWeek: d })}
-                        className="h-10 rounded-xl border-0 text-[13px] font-extrabold"
-                        style={on ? { background: 'var(--cta-bg)', color: 'var(--cta-ink)' } : { background: 'transparent', color: 'var(--text-muted)' }}
-                      >
-                        {d.slice(0, 2)}
-                      </motion.button>
-                    );
-                  })}
-                </motion.div>
-              ) : (
-                <motion.div key="date" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
-                  <Row label="Date">
-                    <input type="date" className={`${inputBase} text-right`} style={{ color: 'var(--text-primary)', colorScheme: 'dark light' }}
-                      value={formData.date || ''} onChange={e => setDate(e.target.value)} />
-                  </Row>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        </motion.div>
-
-        {/* time */}
-        <motion.div variants={riseItem}>
-          <div className={sectionLabel} style={{ color: 'var(--text-muted)' }}>Time</div>
-          <div className="overflow-hidden rounded-2xl" style={field}>
-            {slots.length > 0 && (() => {
-              const cur = timeMode === 'slot' ? slots.find(p => p.startTime === formData.startTime && formData.durationMinutes === minsOf(p.endTime) - minsOf(p.startTime)) : null;
-              return (
-                <Picker
-                  last={timeMode === 'slot'}
-                  label="Time"
-                  value={cur ? cur.id : 'custom'}
-                  onChange={v => {
-                    if (v === 'custom') { setTimeMode('time'); return; }
-                    const p = slots.find(x => x.id === v);
-                    if (p) { pickSlot(p); setTimeMode('slot'); }
-                  }}
-                  options={[
-                    ...slots.map(p => ({ value: p.id, label: `${p.label}  ·  ${to12h(p.startTime)} – ${to12h(p.endTime)}` })),
-                    { value: 'custom', label: 'Custom time' },
-                  ]}
-                  display={cur ? (
-                    <span className="flex items-baseline gap-2">
-                      <span className="text-[16px] font-extrabold">{cur.label}</span>
-                      <span className="text-[14px] font-semibold" style={{ color: 'var(--text-muted)' }}>{to12h(cur.startTime)} – {to12h(cur.endTime)}</span>
-                    </span>
-                  ) : (
-                    <span className="text-[16px] font-extrabold">Custom time</span>
-                  )}
-                />
-              );
-            })()}
-            {(timeMode === 'time' || slots.length === 0) && (
+        {/* day / starts / length */}
+        <motion.div variants={riseItem} className="mt-3 grid grid-cols-3 gap-2">
+          <div className="relative min-w-0 rounded-2xl px-3 py-2.5" style={field}>
+            <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-muted)' }}>{formData.isRecurring ? 'Day' : 'Date'}</div>
+            {formData.isRecurring ? (
               <>
-                <Row label="Starts" first>
-                  <input type="time" className={`${inputBase} text-right`} style={{ color: 'var(--text-primary)', colorScheme: 'dark light' }}
-                    value={formData.startTime || ''} onChange={e => set({ startTime: e.target.value })} />
-                </Row>
-                <Row label="Length (min)">
-                  <input type="number" inputMode="numeric" min={5} step={5} className={`${inputBase} text-right`} style={{ color: 'var(--text-primary)' }}
-                    value={formData.durationMinutes ?? ''} onChange={e => set({ durationMinutes: parseInt(e.target.value) || 0 })} />
-                </Row>
+                <div className="mt-0.5 truncate text-[17px] font-extrabold">{formData.dayOfWeek}</div>
+                <select
+                  aria-label="Day"
+                  value={formData.dayOfWeek}
+                  onChange={e => set({ dayOfWeek: e.target.value })}
+                  className="absolute inset-0 h-full w-full cursor-pointer border-0 opacity-0"
+                  style={{ fontSize: 16, appearance: 'none', WebkitAppearance: 'none' }}
+                >
+                  {WEEK.map(d => <option key={d} value={d}>{d}</option>)}
+                </select>
               </>
+            ) : (
+              <input
+                type="date"
+                aria-label="Date"
+                className={`${inputBase} mt-0.5 !text-[15px] font-extrabold`}
+                style={{ color: 'var(--text-primary)', colorScheme: 'dark light', padding: 0 }}
+                value={formData.date || ''}
+                onChange={e => setDate(e.target.value)}
+              />
             )}
           </div>
-        </motion.div>
-
-        {/* room + notes */}
-        <motion.div variants={riseItem}>
-          <div className={sectionLabel} style={{ color: 'var(--text-muted)' }}>Room & notes</div>
-          <div className="overflow-hidden rounded-2xl" style={field}>
-            <Row label="Room" first>
-              <input className={`${inputBase} text-right`} style={{ color: 'var(--text-primary)' }} placeholder="e.g. C.309"
-                value={formData.location || ''} onChange={e => set({ location: e.target.value })} />
-            </Row>
-            <div style={{ borderTop: '1px solid var(--line)' }}>
-              <textarea
-                className={`${inputBase} block resize-none px-3.5 py-3 leading-snug`}
-                style={{ color: 'var(--text-primary)', minHeight: 96 }}
-                placeholder="Notes"
-                value={formData.description || ''}
-                onChange={e => set({ description: e.target.value })}
+          <div className="min-w-0 rounded-2xl px-3 py-2.5" style={field}>
+            <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-muted)' }}>Starts</div>
+            <input
+              type="time"
+              aria-label="Starts"
+              className={`${inputBase} mt-0.5 font-mono !text-[17px] font-extrabold`}
+              style={{ color: 'var(--text-primary)', colorScheme: 'dark light', padding: 0 }}
+              value={formData.startTime || ''}
+              onChange={e => set({ startTime: e.target.value })}
+            />
+          </div>
+          <div className="min-w-0 rounded-2xl px-3 py-2.5" style={field}>
+            <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-muted)' }}>Length</div>
+            <div className="mt-0.5 flex items-baseline gap-1 font-mono">
+              <input
+                type="number"
+                inputMode="numeric"
+                aria-label="Length in minutes"
+                min={5}
+                step={5}
+                className={`${inputBase} !w-[3ch] min-w-0 flex-none !text-[17px] font-extrabold`}
+                style={{ color: 'var(--text-primary)', padding: 0, width: `${Math.max(2, String(formData.durationMinutes ?? '').length)}ch` }}
+                value={formData.durationMinutes ?? ''}
+                onChange={e => set({ durationMinutes: parseInt(e.target.value) || 0 })}
               />
+              <span className="text-[15px] font-extrabold">min</span>
             </div>
           </div>
+        </motion.div>
+
+        {/* quick pick from the university's own time slots */}
+        {slots.length > 0 && (() => {
+          const cur = slots.find(p => p.startTime === formData.startTime && formData.durationMinutes === minsOf(p.endTime) - minsOf(p.startTime));
+          return (
+            <motion.div variants={riseItem} className="mt-2 overflow-hidden rounded-2xl" style={field}>
+              <Picker
+                last
+                label="Time slot"
+                value={cur ? cur.id : 'custom'}
+                onChange={v => { const p = slots.find(x => x.id === v); if (p) pickSlot(p); }}
+                options={[
+                  ...slots.map(p => ({ value: p.id, label: `${p.label}  ·  ${to12h(p.startTime)} – ${to12h(p.endTime)}` })),
+                  { value: 'custom', label: 'Custom time' },
+                ]}
+                display={cur ? (
+                  <span className="flex items-baseline gap-2">
+                    <span className="text-[15px] font-extrabold">{cur.label}</span>
+                    <span className="font-mono text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>{to12h(cur.startTime)} – {to12h(cur.endTime)}</span>
+                  </span>
+                ) : (
+                  <span className="flex items-baseline gap-2">
+                    <span className="text-[15px] font-extrabold">Time slot</span>
+                    <span className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>Custom time</span>
+                  </span>
+                )}
+              />
+            </motion.div>
+          );
+        })()}
+
+        {/* type */}
+        <motion.div variants={riseItem} className="hide-scroll -mx-4 mt-3 flex gap-2 overflow-x-auto px-4" role="radiogroup" aria-label="Type">
+          {types.map(t => {
+            const on = formData.type === t;
+            return (
+              <motion.button
+                key={t}
+                role="radio"
+                aria-checked={on}
+                whileTap={{ scale: 0.94 }}
+                onClick={() => set({ type: t })}
+                className="flex h-[38px] shrink-0 items-center gap-1.5 rounded-full px-4 text-[15px] font-bold capitalize"
+                style={on
+                  ? { background: 'var(--text-primary)', color: 'var(--sheet-bg)', border: '1px solid transparent' }
+                  : { background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--line)' }}
+              >
+                <span className="h-2 w-2 rounded-full" style={{ background: eventColors[t] }} />
+                {t}
+              </motion.button>
+            );
+          })}
+        </motion.div>
+
+        {/* notes */}
+        <motion.div variants={riseItem}>
+          <div className="mb-1.5 mt-4 px-1.5 text-[13px] font-medium" style={{ color: 'var(--text-muted)' }}>Notes</div>
+          <textarea
+            className={`${inputBase} block resize-none rounded-2xl px-3.5 py-3 leading-snug`}
+            style={{ ...field, color: 'var(--text-primary)', minHeight: 84 }}
+            placeholder="Bring laptop, attendance taken"
+            value={formData.description || ''}
+            onChange={e => set({ description: e.target.value })}
+          />
         </motion.div>
 
         <AnimatePresence>

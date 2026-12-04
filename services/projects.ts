@@ -220,8 +220,10 @@ export const urgency = (iso: string, now = Date.now()): 'red' | 'amber' | 'plain
   return h < 24 ? 'red' : h < 96 ? 'amber' : 'plain';
 };
 
-export const dueText = (iso: string) =>
-  new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+export const dueText = (iso: string) => {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+};
 
 export const sizeText = (n: number | null) =>
   !n ? '' : n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;

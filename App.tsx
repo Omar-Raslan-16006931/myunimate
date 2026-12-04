@@ -1899,6 +1899,7 @@ export const App: React.FC = () => {
       <AddEventModal 
         isOpen={isAddModalOpen} 
         onClose={() => setIsAddModalOpen(false)} 
+        onImport={() => setIsSmartImportModalOpen(true)}
         onSave={async (data, addToGrades) => {
             if (editingEvent) await onUpdateEvent({ ...editingEvent, ...data } as ScheduleEvent);
             else await onAddEvent(data);
@@ -1985,6 +1986,8 @@ export const App: React.FC = () => {
         onNewClass={() => { setEditingEvent(null); setIsAddModalOpen(true); }}
         onImport={() => setIsSmartImportModalOpen(true)}
         onSupport={() => { setView('settings'); setOpenSupportKey(k => k + 1); }}
+        onSync={handleSyncAll}
+        isAdmin={!!profile?.is_admin}
       />
       <ReplyNotifier userId={session?.user?.id} onOpen={() => { setView('settings'); setOpenSupportKey(k => k + 1); }} />
       <WhatsNew ready={!loading && !isSmartImportModalOpen} onOpenChange={setWhatsNewOpen} />

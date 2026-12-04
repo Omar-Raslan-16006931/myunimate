@@ -50,7 +50,8 @@ public class UnimateLivePlugin: CAPPlugin, CAPBridgedPlugin {
             done: call.getString("done") ?? "now",
             begin: begin,
             target: target,
-            showsHours: target.timeIntervalSince(begin) > 3600
+            showsHours: target.timeIntervalSince(begin) > 3600,
+            next: call.getString("next") ?? ""
         )
         let lastKey = call.getString("lastKey") ?? ""
         Task {

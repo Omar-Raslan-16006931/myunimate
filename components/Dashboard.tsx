@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Megaphone, X, Save, Check, ChevronRight, Bell, BellOff, GraduationCap, UserCheck, Armchair
+  Megaphone, X, ChevronRight, Bell, BellOff, Search, GraduationCap, UserCheck, Armchair,
+  ListChecks, FileText, Plus, Camera, CheckSquare, Calculator, Dumbbell, Pencil,
 } from 'lucide-react';
 import { ScheduleEvent, EventColorMap, PeriodDefinition, Announcement } from '../types';
 import { getLocalISOString } from '../constants';
@@ -9,6 +10,8 @@ import { styles } from '../theme';
 import { toast } from 'react-hot-toast';
 import { remindersEnabled, enableReminders, disableReminders, syncReminders, reminderSupport } from '../services/notifications';
 import { getPortalSummary, getCachedPortalSummary, PortalSummary } from '../services/portal';
+import { readProjectsCache, loadProjects, ProjectsData, timeLeft, urgency } from '../services/projects';
+import { requestOpenMilestone, openQuickSearch } from '../lib/deeplink';
 
 interface DashboardProps {
   events: ScheduleEvent[];
@@ -20,39 +23,22 @@ interface DashboardProps {
   periods: PeriodDefinition[];
   announcement: Announcement | null;
   username?: string;
+  /** Kept so existing callers still compile: sync now lives in the quick search screen. */
   onSync?: () => Promise<boolean>;
 }
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
-/** Subtitle on a portal card: keeps its height from the start and fades the text in, so the card never jumps. */
-const PortalSub: React.FC<{ ready: boolean; text: string; accent?: boolean }> = ({ ready, text, accent }) => (
-  <span className="block h-[1.05rem] overflow-hidden text-right text-[0.78rem] font-semibold leading-[1.05rem] truncate" style={{ color: accent ? 'var(--accent-text)' : 'var(--text-muted)' }}>
-    <AnimatePresence initial={false} mode="wait">
-      <motion.span
-        key={ready ? text : 'checking'}
-        className="block truncate"
-        style={ready ? undefined : { color: 'var(--text-muted)', opacity: 0.7 }}
-        initial={{ opacity: 0, y: 4 }}
-        animate={{ opacity: ready ? 1 : 0.7, y: 0 }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
-      >
-        {ready ? text : 'Checking…'}
-      </motion.span>
-    </AnimatePresence>
-  </span>
-);
-
-export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEventClick, periods, announcement, username, onSync }) => {
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'loading' | 'success'>('idle');
+export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEventClick, onAddEventClick, onSmartImportClick, periods, announcement, username }) => {
   const [greeting, setGreeting] = useState('Good Morning');
   const [remindersOn, setRemindersOn] = useState(() => remindersEnabled());
   const [portal, setPortal] = useState<PortalSummary | null>(() => getCachedPortalSummary()); // last known numbers show at once, fresh ones replace them
+  const [proj, setProj] = useState<ProjectsData | null>(() => readProjectsCache());
 
   useEffect(() => {
     let alive = true;
     getPortalSummary().then(p => { if (alive) setPortal(p); });
+    loadProjects().then(d => { if (alive) setProj(d); }).catch(() => { /* offline: the saved copy stays */ });
     return () => { alive = false; };
   }, []);
 
@@ -76,7 +62,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
       toast.error('Notifications are not available here.');
     }
   };
-  const [currentTime, setCurrentTime] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [noteFocus, setNoteFocus] = useState(false);
   const [currentDate, setCurrentDate] = useState('');
   const [dismissedAnnouncementId, setDismissedAnnouncementId] = useState(() => localStorage.getItem('dismissed_announcement_id'));
   const [quickNotes, setQuickNotes] = useState(() => localStorage.getItem('quick_notes') || '');
@@ -94,7 +81,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
       if (hours >= 18) setGreeting('Good Evening');
       else if (hours >= 12) setGreeting('Good Afternoon');
       else setGreeting('Good Morning');
-      setCurrentTime(now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }));
+      setNowTick(now.getTime());
       setCurrentDate(now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }));
     };
     tick();
@@ -199,20 +186,46 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
   const mainCardEvent = currentEvent || nextEvent;
   const isHappeningNow = !!currentEvent;
 
-  const upcomingDeadlines = events
-    .filter(e => e.type === 'quiz' || e.type === 'assignment' || e.type === 'exam')
-    .filter(e => {
-      const eventDate = e.date || todayStr;
-      if (eventDate > todayStr) return true;
-      if (eventDate === todayStr && e.startTime > now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })) return true;
-      return false;
-    })
-    .sort((a, b) => {
-      const dateA = a.date || todayStr;
-      const dateB = b.date || todayStr;
-      if (dateA !== dateB) return dateA.localeCompare(dateB);
-      return a.startTime.localeCompare(b.startTime);
-    });
+  // what is coming up: tests from the schedule and project deadlines, nearest first
+  const comingUp = useMemo(() => {
+    type Item = { id: string; at: number; title: string; sub: string; icon: 'project' | 'test'; due?: string; open: () => void };
+    const items: Item[] = [];
+    const t = nowTick;
+    events
+      .filter(e => e.type === 'quiz' || e.type === 'assignment' || e.type === 'exam')
+      .forEach(e => {
+        const date = e.date || todayStr;
+        const [h, m] = (e.startTime || '0:0').split(':').map(Number);
+        const [y, mo, d] = date.split('-').map(Number);
+        const at = new Date(y, (mo || 1) - 1, d || 1, h || 0, m || 0).getTime();
+        if (!(at > t)) return;
+        items.push({
+          id: `e-${e.id}`, at, icon: 'test',
+          title: `${e.type.charAt(0).toUpperCase()}${e.type.slice(1)}${e.code ? ` · ${e.code}` : ''}`,
+          sub: [e.title, [e.location, to12h(e.startTime)].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
+          open: () => onEventClick(e),
+        });
+      });
+    if (proj) {
+      const byId = new Map(proj.projects.map(p => [p.id, p]));
+      proj.milestones.forEach(ms => {
+        const p = byId.get(ms.project_id);
+        if (!p || p.archived || ms.hidden || ms.cancelled) return;
+        if (proj.progress[ms.id]?.submitted) return;
+        const at = new Date(ms.due_at).getTime();
+        if (!(at > t)) return;
+        const d = new Date(ms.due_at);
+        items.push({
+          id: `m-${ms.id}`, at, icon: 'project', due: ms.due_at,
+          title: ms.title,
+          sub: `${p.course_name || p.title} · ${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`,
+          open: () => { onNavigate('projects'); requestOpenMilestone(ms.project_id, ms.id); },
+        });
+      });
+    }
+    return items.sort((a, b) => a.at - b.at).slice(0, 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events, proj, nowTick, todayStr]);
 
   const fadeUp = {
     hidden: { opacity: 0, y: 10 },
@@ -326,7 +339,28 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
     );
   };
 
-  const headerBtn = 'flex items-center justify-center w-10 h-10 rounded-[14px]';
+  const headerBtn = 'relative flex items-center justify-center w-11 h-11 rounded-full border-0';
+  const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+  const AMBER = '#f5b942';
+  const BLUE = '#6ea8ff';
+  const blockTitle = 'm-0 text-[1.1rem] font-bold tracking-[-0.01em]';
+
+  const tiles = [
+    { view: 'portal_grades', label: 'Grades', Icon: GraduationCap, color: 'var(--accent)', accent: !!portal?.newGrades,
+      text: !portal ? '' : !portal.connected ? 'Connect' : portal.newGrades ? `${portal.newGrades} new` : 'No new' },
+    { view: 'attendance', label: 'Absences', Icon: UserCheck, color: AMBER, accent: false,
+      text: !portal ? '' : !portal.connected ? 'Connect' : portal.absences ? `${portal.absences} total` : 'None' },
+    { view: 'exam_seats', label: 'Exam seats', Icon: Armchair, color: BLUE, accent: false,
+      text: !portal ? '' : !portal.connected ? 'Connect' : portal.examSeats ? `${portal.examSeats} booked` : 'None yet' },
+  ] as const;
+
+  const quick = [
+    { label: 'Add', Icon: Plus, run: onAddEventClick },
+    { label: 'Import', Icon: Camera, run: onSmartImportClick },
+    { label: 'To-Do', Icon: CheckSquare, run: () => onNavigate('todo') },
+    { label: 'Calc', Icon: Calculator, run: () => onNavigate('grades') },
+    { label: 'Gym', Icon: Dumbbell, run: () => onNavigate('gym') },
+  ];
 
   return (
     <div style={styles.scrollableContent} className="custom-scrollbar">
@@ -351,58 +385,33 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
           )}
         </AnimatePresence>
 
-        {/* Header */}
-        <motion.div variants={fadeUp} className="mb-3.5">
-          <div className="flex items-baseline justify-between gap-3 text-[0.8rem] font-semibold">
-            <span className="truncate" style={{ color: 'var(--text-muted)' }}>
-              {greeting}, <span style={{ color: 'var(--text-primary)' }} className="font-bold">{username || 'Student'}</span>
-            </span>
+        {/* Header: date, greeting, search, reminders */}
+        <motion.div variants={fadeUp} className="mb-4 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[0.85rem] font-bold" style={{ color: 'var(--accent-text)' }}>{currentDate}</div>
+            <h1 className="m-0 mt-0.5 font-extrabold" style={{ fontSize: '1.7rem', lineHeight: 1.1, overflowWrap: 'anywhere', letterSpacing: '-0.03em', color: 'var(--text-primary)' }}>
+              {greeting}, {username || 'Student'}
+            </h1>
           </div>
-          <div className="mt-1 flex items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <span className="font-extrabold leading-none whitespace-nowrap" style={{ fontSize: '1.9rem', letterSpacing: '-0.03em', color: 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>{currentTime}</span>
-              <span className="whitespace-nowrap text-[0.8rem] font-bold" style={{ color: 'var(--accent-text)' }}>{currentDate}</span>
-            </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {onSync && (
-              <motion.button
-                onClick={async () => {
-                  if (syncStatus !== 'idle') return;
-                  setSyncStatus('loading');
-                  const success = await onSync();
-                  if (success) { setSyncStatus('success'); setTimeout(() => setSyncStatus('idle'), 2500); }
-                  else setSyncStatus('idle');
-                }}
-                whileTap={{ scale: 0.92 }}
-                disabled={syncStatus !== 'idle'}
-                aria-label="Sync"
-                className={headerBtn}
-                style={{ ...cardStyle, color: 'var(--text-primary)' }}
-              >
-                {syncStatus === 'loading' ? (
-                  <div className="w-4 h-4 border-2 rounded-full animate-spin spin-ring" />
-                ) : syncStatus === 'success' ? (
-                  <Check size={17} strokeWidth={3} style={{ color: 'var(--accent)' }} />
-                ) : (
-                  <Save size={17} />
-                )}
-              </motion.button>
-            )}
+          <div className="flex shrink-0 items-center gap-2 pt-0.5">
+            <motion.button whileTap={{ scale: 0.92 }} onClick={openQuickSearch} aria-label="Search" className={headerBtn} style={{ ...cardStyle, color: 'var(--text-primary)' }}>
+              <Search size={19} />
+            </motion.button>
             <motion.button
               whileTap={{ scale: 0.92 }}
               onClick={toggleReminders}
               aria-label={remindersOn ? 'Turn class reminders off' : 'Turn class reminders on'}
               aria-pressed={remindersOn}
               className={headerBtn}
-              style={{ ...cardStyle, color: remindersOn ? 'var(--accent)' : 'var(--text-muted)' }}
+              style={{ ...cardStyle, color: remindersOn ? 'var(--text-primary)' : 'var(--text-muted)' }}
             >
-              {remindersOn ? <Bell size={17} /> : <BellOff size={17} />}
+              {remindersOn ? <Bell size={19} /> : <BellOff size={19} />}
+              {remindersOn && <span className="absolute right-[9px] top-[9px] h-2.5 w-2.5 rounded-full" style={{ background: 'var(--accent)' }} />}
             </motion.button>
-          </div>
           </div>
         </motion.div>
 
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3.5">
           {renderHero()}
 
           {/* Today's classes (hidden on a free day: the card above already says so) */}
@@ -445,77 +454,98 @@ export const Dashboard: React.FC<DashboardProps> = ({ events, onNavigate, onEven
           </motion.div>
           )}
 
-          {/* Uni portal: one grouped list */}
-          <motion.div variants={fadeUp}>
-            <h3 className={`${sectionTitle} mb-1.5 px-1`} style={{ color: 'var(--text-muted)' }}>Uni portal</h3>
-            <div className="overflow-hidden rounded-[18px]" style={cardStyle}>
-              {([
-                { view: 'portal_grades', label: 'Grades', Icon: GraduationCap, accent: !!portal?.newGrades,
-                  text: !portal ? '' : !portal.connected ? 'Not connected' : portal.newGrades ? `${portal.newGrades} new` : 'Up to date' },
-                { view: 'attendance', label: 'Attendance', Icon: UserCheck, accent: false,
-                  text: !portal ? '' : !portal.connected ? 'Not connected' : portal.absences ? `${portal.absences} absence${portal.absences === 1 ? '' : 's'}` : 'No absences' },
-                { view: 'exam_seats', label: 'Exam seats', Icon: Armchair, accent: false,
-                  text: !portal ? '' : !portal.connected ? 'Not connected' : portal.examSeats ? `${portal.examSeats} scheduled` : 'None yet' },
-              ] as const).map((r, i) => (
-                <button
-                  key={r.view}
-                  onClick={() => onNavigate(r.view)}
-                  className="flex w-full items-center gap-3 border-0 bg-transparent px-3.5 py-3 text-left transition-colors active:bg-[var(--surface-2)]"
-                  style={{ borderTop: i ? '1px solid var(--line)' : 'none' }}
-                >
-                  <span className="flex w-[26px] shrink-0 items-center justify-center" style={{ color: 'var(--accent)' }}>
-                    <r.Icon size={22} />
+          {/* Portal numbers */}
+          <motion.div variants={fadeUp} className="grid grid-cols-3 gap-2.5">
+            {tiles.map(t => (
+              <motion.button
+                key={t.view}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => onNavigate(t.view)}
+                className="flex min-w-0 flex-col items-start gap-2 rounded-[18px] px-3.5 py-3 text-left"
+                style={cardStyle}
+              >
+                <t.Icon size={19} style={{ color: t.color }} />
+                <span className="block w-full">
+                  <span className="block text-[0.82rem] font-semibold" style={{ color: 'var(--text-muted)' }}>{t.label}</span>
+                  <span className="block h-[1.3rem] overflow-hidden truncate text-[1.02rem] font-extrabold leading-[1.3rem]" style={{ color: t.accent ? 'var(--accent-text)' : 'var(--text-primary)' }}>
+                    <AnimatePresence initial={false} mode="wait">
+                      <motion.span key={portal ? t.text : 'checking'} className="block truncate" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+                        {portal ? t.text : '…'}
+                      </motion.span>
+                    </AnimatePresence>
                   </span>
-                  <span className="min-w-0 flex-1 text-[0.95rem] font-semibold" style={{ color: 'var(--text-primary)' }}>{r.label}</span>
-                  <span className="min-w-[4.5rem] max-w-[45%]"><PortalSub ready={!!portal} text={r.text} accent={r.accent} /></span>
-                  <ChevronRight size={16} className="shrink-0" style={{ color: 'var(--text-muted)', opacity: 0.6 }} />
-                </button>
+                </span>
+              </motion.button>
+            ))}
+          </motion.div>
+
+          {/* Coming up: tests and project deadlines together */}
+          {comingUp.length > 0 && (
+          <motion.div variants={fadeUp}>
+            <div className="mb-2 flex items-center justify-between px-1">
+              <h3 className={blockTitle} style={{ color: 'var(--text-muted)' }}>Coming up</h3>
+              <button onClick={() => onNavigate('projects')} className="border-0 bg-transparent p-0 text-[0.9rem] font-bold" style={{ color: 'var(--accent-text)' }}>All projects</button>
+            </div>
+            <div className="overflow-hidden rounded-[20px]" style={cardStyle}>
+              {comingUp.map((it, i) => {
+                const u = it.due ? urgency(it.due, nowTick) : 'plain';
+                const tint = it.icon === 'test' ? BLUE : u === 'plain' ? 'var(--accent)' : u === 'red' ? 'var(--danger)' : AMBER;
+                const pill = it.due
+                  ? { text: timeLeft(it.due, nowTick), bg: u === 'red' ? 'color-mix(in srgb, var(--danger) 16%, transparent)' : u === 'amber' ? 'rgba(245,185,66,0.15)' : 'var(--surface-2)', fg: u === 'red' ? 'var(--danger)' : u === 'amber' ? AMBER : 'var(--text-primary)' }
+                  : { text: new Date(it.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), bg: 'transparent', fg: 'var(--text-muted)' };
+                return (
+                  <button
+                    key={it.id}
+                    onClick={it.open}
+                    className="flex w-full items-center gap-3 border-0 bg-transparent px-3.5 py-3 text-left transition-colors active:bg-[var(--surface-2)]"
+                    style={{ borderTop: i ? '1px solid var(--line)' : 'none' }}
+                  >
+                    <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[11px]" style={{ background: `color-mix(in srgb, ${tint} 18%, transparent)`, color: tint }}>
+                      {it.icon === 'test' ? <FileText size={18} /> : <ListChecks size={18} />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[1rem] font-bold" style={{ color: 'var(--text-primary)' }}>{it.title}</span>
+                      <span className="block truncate text-[0.8rem] font-medium" style={{ color: 'var(--text-muted)' }}>{it.sub}</span>
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.82rem] font-bold" style={{ background: pill.bg, color: pill.fg, fontFamily: MONO }}>{pill.text}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </motion.div>
+          )}
+
+          {/* Quick actions */}
+          <motion.div variants={fadeUp}>
+            <h3 className={`${blockTitle} mb-2 px-1`} style={{ color: 'var(--text-muted)' }}>Quick actions</h3>
+            <div className="grid grid-cols-5 gap-2">
+              {quick.map(q => (
+                <motion.button
+                  key={q.label}
+                  whileTap={{ scale: 0.94 }}
+                  onClick={q.run}
+                  className="flex h-[66px] flex-col items-center justify-center gap-1.5 rounded-[18px] p-0"
+                  style={{ ...cardStyle, color: 'var(--text-primary)' }}
+                >
+                  <q.Icon size={20} />
+                  <span className="text-[0.74rem] font-semibold" style={{ color: 'var(--text-muted)' }}>{q.label}</span>
+                </motion.button>
               ))}
             </div>
           </motion.div>
 
-          {/* Upcoming tests (only shown when there are any) */}
-          {upcomingDeadlines.length > 0 && (
-          <motion.div variants={fadeUp}>
-            <h3 className={`${sectionTitle} mb-1.5 px-1`} style={{ color: 'var(--text-muted)' }}>Upcoming tests</h3>
-              <div className="rounded-[18px] px-3.5" style={cardStyle}>
-                {upcomingDeadlines.map((task, i) => {
-                  const slotName = getSlotName(task.startTime);
-                  return (
-                    <div
-                      key={task.id}
-                      onClick={() => onEventClick(task)}
-                      className="flex justify-between items-center gap-3 py-2.5 cursor-pointer"
-                      style={{ borderTop: i ? '1px solid var(--line)' : 'none' }}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[0.88rem] font-bold truncate" style={{ color: 'var(--text-primary)' }}>{task.title}</div>
-                        <div className="text-[0.72rem] mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-                          <span className="capitalize">{task.type}</span>
-                          {task.code && <><span>·</span><span>{task.code}</span></>}
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        <div className="text-[0.8rem] font-bold" style={{ color: 'var(--text-primary)' }}>{new Date(task.date || '').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
-                        <div className="text-[0.7rem]" style={{ color: 'var(--text-muted)' }}>{slotName ? `${slotName} · ` : ''}{to12h(task.startTime)}</div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-          </motion.div>
-          )}
-
-          {/* Quick notes */}
-          <motion.div variants={fadeUp}>
-            <h3 className={`${sectionTitle} mb-1.5 px-1`} style={{ color: 'var(--text-muted)' }}>Quick notes</h3>
+          {/* Quick note */}
+          <motion.div variants={fadeUp} className="flex items-start gap-3 rounded-[18px] px-3.5" style={cardStyle}>
+            <Pencil size={17} className="mt-[17px] shrink-0" style={{ color: 'var(--text-muted)' }} />
             <textarea
               value={quickNotes}
               onChange={handleNotesChange}
-              placeholder="Jot down quick reminders here..."
+              onFocus={() => setNoteFocus(true)}
+              onBlur={() => setNoteFocus(false)}
+              placeholder="Quick note"
               aria-label="Quick notes"
-              className="block w-full h-[76px] rounded-[18px] px-3.5 py-3 text-[0.85rem] leading-snug resize-none outline-none"
-              style={{ ...cardStyle, color: 'var(--text-primary)', fontFamily: 'inherit' }}
+              className="block w-full resize-none border-0 bg-transparent py-[14px] text-[16px] leading-snug outline-none transition-[height] duration-200"
+              style={{ color: 'var(--text-primary)', fontFamily: 'inherit', height: noteFocus || quickNotes.includes('\n') || quickNotes.length > 34 ? 104 : 52 }}
             />
           </motion.div>
         </div>

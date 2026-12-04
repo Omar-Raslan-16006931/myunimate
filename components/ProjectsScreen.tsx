@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DEEPLINK_EVENT, takeOpenMilestone, takeNewProject } from '../lib/deeplink';
 import { ArrowLeft, ArrowUpRight, CalendarClock, CalendarPlus, Check, CheckCircle2, EyeOff, Link2, ListChecks, Loader2, MoreHorizontal, Pencil, Plus, Trash2, Upload, Users, X } from 'lucide-react';
 import { SkeletonList } from './ui/Skeleton';
 import { toast } from 'react-hot-toast';
@@ -107,6 +108,18 @@ const ProjectsScreen: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
 
   const open = (projectId: string, milestoneId?: string) => { setOpenId(projectId); setMsId(milestoneId ?? null); };
 
+  // another screen (quick search, Home) can ask to open a deadline or the new project form
+  useEffect(() => {
+    const check = () => {
+      const t = takeOpenMilestone();
+      if (t) { setOpenId(t.projectId); setMsId(t.milestoneId); }
+      if (isAdmin && takeNewProject()) setProjectSheet('new');
+    };
+    check();
+    window.addEventListener(DEEPLINK_EVENT, check);
+    return () => window.removeEventListener(DEEPLINK_EVENT, check);
+  }, [isAdmin]);
+
   const sheets = (
     <>
       {projectSheet && (
@@ -180,7 +193,7 @@ const ProjectsScreen: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
         <button onClick={() => open(p.id)} className="block w-full border-0 bg-transparent p-0 text-left">
           <span className="flex items-baseline justify-between gap-3">
             <span className="truncate text-[16px] font-extrabold tracking-[-0.01em]" style={strong}>{course}</span>
-            <span className="shrink-0 text-[12px] font-bold tnum" style={muted}>{g.closed.length} of {total}</span>
+            <span className="shrink-0 text-[12px] font-bold tnum" style={muted}>{g.closed.length}/{total}</span>
           </span>
           {/* how much of this course's work is behind you */}
           <span className="mt-2 block h-[4px] overflow-hidden rounded-full" style={{ background: 'var(--surface-2)' }} aria-hidden="true">
