@@ -47,48 +47,32 @@ private struct LockScreenView: View {
     let stale: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol(state.kind))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(accent(state.kind))
+        HStack(spacing: 13) {
+            Image(systemName: symbol(state.kind))
+                .font(.system(size: 22))
+                .foregroundStyle(accent(state.kind))
+            VStack(alignment: .leading, spacing: 2) {
                 Text(state.short)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
-                Spacer(minLength: 8)
-                if !stale {
-                    Text(state.label)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Countdown(state: state, stale: stale)
-                    .font(.system(size: 22, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(accent(state.kind))
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 110, alignment: .trailing)
-            }
-            Text(state.title)
-                .font(.system(size: 17, weight: .bold))
-                .lineLimit(1)
-            if !stale && state.begin < state.target {
-                ProgressView(timerInterval: state.begin...state.target, countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() })
-                    .progressViewStyle(.linear)
-                    .tint(accent(state.kind))
-            }
-            HStack {
                 Text(state.subtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer(minLength: 8)
-                if !state.next.isEmpty {
-                    Text(state.next)
-                        .font(.system(size: 12))
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 1) {
+                if !stale {
+                    Text(state.label)
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
+                Countdown(state: state, stale: stale)
+                    .font(.system(size: 20, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(accent(state.kind))
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 100, alignment: .trailing)
             }
         }
         .padding(.horizontal, 16)

@@ -15,10 +15,9 @@ public struct UniMateAttributes: ActivityAttributes {
         public var begin: Date        // countdown range start (always in the past)
         public var target: Date       // countdown range end
         public var showsHours: Bool
-        public var next: String       // optional "what comes after" line, empty when there is none
 
         public init(kind: String, title: String, short: String, subtitle: String, label: String,
-                    done: String, begin: Date, target: Date, showsHours: Bool, next: String = "") {
+                    done: String, begin: Date, target: Date, showsHours: Bool) {
             self.kind = kind
             self.title = title
             self.short = short
@@ -28,7 +27,6 @@ public struct UniMateAttributes: ActivityAttributes {
             self.begin = begin
             self.target = target
             self.showsHours = showsHours
-            self.next = next
         }
     }
 

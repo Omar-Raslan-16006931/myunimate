@@ -17,7 +17,6 @@ export interface LivePayload {
   done: string;           // shown after the countdown hits zero
   beginMs: number;        // countdown range, stable between calls so nothing needs re-sending
   targetMs: number;
-  next: string;           // optional line about what comes after ("Next · Calculus · 12:00 PM"), empty when nothing
 }
 
 const MIN = 60_000;
@@ -77,7 +76,6 @@ const eventCandidate = (e: ScheduleEvent, now: Date): LivePayload | null => {
     done: before ? 'started' : 'ended',
     beginMs: before ? start.getTime() - lead : start.getTime(),
     targetMs: before ? start.getTime() : end.getTime(),
-    next: '',
   };
 };
 
@@ -108,21 +106,9 @@ const projectCandidates = (data: ProjectsData | null, now: Date): LivePayload[] 
       done: 'overdue',
       beginMs: due.getTime() - PROJECT_WINDOW,
       targetMs: due.getTime(),
-      next: '',
     });
   }
   return out;
-};
-
-/** Start time (ms) of a class that happens today, or null. */
-const nextStart = (e: ScheduleEvent, now: Date): number | null => {
-  if (!CLASS_TYPES.has(e.type) || !e.startTime || !/^\d{1,2}:\d{2}$/.test(e.startTime)) return null;
-  const weekday = now.toLocaleDateString('en-US', { weekday: 'long' });
-  if (!(e.isRecurring ? e.dayOfWeek === weekday : e.date === dayISO(now))) return null;
-  const [h, m] = e.startTime.split(':').map(Number);
-  const d = new Date(now);
-  d.setHours(h, m, 0, 0);
-  return d.getTime();
 };
 
 /** The one thing worth showing right now: whichever runs out first (exam wins a tie). */
@@ -135,14 +121,5 @@ export const pickLive = (events: ScheduleEvent[], projects: ProjectsData | null,
   all.push(...projectCandidates(projects, now));
   if (!all.length) return null;
   all.sort((a, b) => a.targetMs - b.targetMs || PRIORITY[a.kind] - PRIORITY[b.kind]);
-  const top = all[0];
-  if (top.kind === 'class') {
-    // what starts after this one today
-    const after = events
-      .map(e => ({ e, c: nextStart(e, now) }))
-      .filter(x => x.c !== null && (x.c as number) >= top.targetMs - 1)
-      .sort((a, b) => (a.c as number) - (b.c as number))[0];
-    if (after) top.next = `Next · ${courseNameOf(after.e.title)} · ${to12h(new Date(after.c as number))}`;
-  }
-  return top;
+  return all[0];
 };
