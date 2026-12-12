@@ -29,6 +29,7 @@ import AddEventModal from './components/AddEventModal';
 import CommandMenu from './components/CommandMenu';
 import EventDetailsModal from './components/EventDetailsModal';
 import PasskeyPrompt from './components/PasskeyPrompt';
+import PortalPasswordPrompt from './components/PortalPasswordPrompt';
 import WhatsNew, { markWhatsNewSeen } from './components/WhatsNew';
 import ReplyNotifier from './components/ReplyNotifier';
 
@@ -1989,6 +1990,7 @@ export const App: React.FC = () => {
       <ReplyNotifier userId={session?.user?.id} onOpen={() => { setView('settings'); setOpenSupportKey(k => k + 1); }} />
       <WhatsNew ready={!loading && !isSmartImportModalOpen} onOpenChange={setWhatsNewOpen} />
       <PasskeyPrompt userId={session?.user?.id} ready={!loading && !isSmartImportModalOpen && !whatsNewOpen} />
+      <PortalPasswordPrompt userId={session?.user?.id} ready={!loading && !whatsNewOpen} view={view} onNavigate={setView} />
       <Toaster 
         position="top-center" 
         containerStyle={{

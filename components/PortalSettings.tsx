@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { CHANGE_LOGIN_KEY } from './PortalPasswordPrompt';
 import { Loader2, RefreshCw, Check, GraduationCap, CircleUser, AlarmClock, Bell, Smartphone, Send, PartyPopper, CalendarDays, ChevronDown, ChevronRight, MoreHorizontal, Pencil, Unplug, KeyRound, ClipboardCheck, ListChecks } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Collapse from './ui/Collapse';
@@ -97,7 +98,9 @@ const PortalSettings: React.FC<Props> = ({ fullscreen = false, part, onFinish, o
   const wantCms = false; // CMS alerts are switched off; new files only show as "new" in the app
   const [topic, setTopic] = useState<string | null>(cached?.topic ?? null);
   const [guide, setGuideState] = useState<GuideFlags>(readGuide);
-  const [editing, setEditing] = useState(false);
+  // the "Portal password changed?" card sends people straight to this form
+  const [editing, setEditing] = useState(() => { try { return part === 'portal' && sessionStorage.getItem(CHANGE_LOGIN_KEY) === '1'; } catch { return false; } });
+  useEffect(() => { if (part === 'portal') { try { sessionStorage.removeItem(CHANGE_LOGIN_KEY); } catch { /* ignore */ } } }, [part]);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [classError, setClassError] = useState<string | null>(null);
   const [found, setFound] = useState<PortalClass[] | null>(null); // classes read from the portal, waiting to be added
